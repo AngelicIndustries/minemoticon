@@ -1,70 +1,35 @@
 package industries.angelic.minemoticon.core;
 
-import industries.angelic.angellib.core.AngelMixins;
-import industries.angelic.angellib.util.MiscUtil;
-import industries.angelic.angellib.util.MixinUtil;
+import com.gtnewhorizon.gtnhmixins.builders.IBaseTransformer.Phase;
+import com.gtnewhorizon.gtnhmixins.builders.IMixins;
+import com.gtnewhorizon.gtnhmixins.builders.MixinBuilder;
 
-public class Mixins extends AngelMixins {
+public enum Mixins implements IMixins {
 
-    private static final Mixins INSTANCE = new Mixins();
+    FONT(new MixinBuilder("Draw emojis in text").setPhase(Phase.EARLY)
+        .addClientMixins("minecraft.MixinFontRenderer")),
+    ANGELICA_FONT(new MixinBuilder("Draw emojis in Angelica's batched text").setPhase(Phase.EARLY)
+        .addRequiredMod(TargetMod.ANGELICA)
+        .addClientMixins("angelica.MixinBatchingFontRenderer")),
+    TEXT_INPUT(new MixinBuilder("Emoji input in chat, signs, books and the anvil").setPhase(Phase.EARLY)
+        .addCommonMixins("minecraft.MixinContainerRepair")
+        .addClientMixins(
+            "minecraft.AccessorGuiTextField",
+            "minecraft.MixinGuiTextField",
+            "minecraft.MixinGuiChat",
+            "minecraft.MixinGuiNewChat",
+            "minecraft.MixinGuiEditSign",
+            "minecraft.MixinGuiScreenBook",
+            "minecraft.MixinGuiRepair"));
+
+    private final MixinBuilder builder;
+
+    Mixins(MixinBuilder builder) {
+        this.builder = builder;
+    }
 
     @Override
-    protected void registerMixins(MixinUtil.Registry registry) {
-        registry.mixin("MixinFontRenderer")
-            .phase(MixinUtil.Phase.EARLY)
-            .side(MiscUtil.Side.CLIENT)
-            .build();
-
-        registry.mixin("MixinBatchingFontRenderer")
-            .modid("angelica")
-            .phase(MixinUtil.Phase.EARLY)
-            .side(MiscUtil.Side.CLIENT)
-            .build();
-        registry.mixin("AccessorGuiTextField")
-            .phase(MixinUtil.Phase.EARLY)
-            .side(MiscUtil.Side.CLIENT)
-            .build();
-
-        registry.mixin("MixinGuiTextField")
-            .phase(MixinUtil.Phase.EARLY)
-            .side(MiscUtil.Side.CLIENT)
-            .build();
-
-        registry.mixin("MixinGuiChat")
-            .phase(MixinUtil.Phase.EARLY)
-            .side(MiscUtil.Side.CLIENT)
-            .build();
-
-        registry.mixin("MixinGuiNewChat")
-            .phase(MixinUtil.Phase.EARLY)
-            .side(MiscUtil.Side.CLIENT)
-            .build();
-
-        registry.mixin("MixinGuiEditSign")
-            .phase(MixinUtil.Phase.EARLY)
-            .side(MiscUtil.Side.CLIENT)
-            .build();
-
-        registry.mixin("MixinGuiScreenBook")
-            .phase(MixinUtil.Phase.EARLY)
-            .side(MiscUtil.Side.CLIENT)
-            .build();
-
-        registry.mixin("MixinGuiRepair")
-            .phase(MixinUtil.Phase.EARLY)
-            .side(MiscUtil.Side.CLIENT)
-            .build();
-
-        registry.mixin("MixinContainerRepair")
-            .phase(MixinUtil.Phase.EARLY)
-            .build();
-    }
-
-    public static java.util.List<String> getEarlyMixinsForLoader() {
-        return INSTANCE.getEarlyMixins();
-    }
-
-    public static java.util.List<String> getLateMixinsForLoader(java.util.Set<String> loadedCoreMods) {
-        return INSTANCE.getLateMixins(loadedCoreMods);
+    public MixinBuilder getBuilder() {
+        return builder;
     }
 }

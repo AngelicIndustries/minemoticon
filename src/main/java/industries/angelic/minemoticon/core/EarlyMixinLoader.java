@@ -6,6 +6,7 @@ import java.util.Set;
 import com.falsepattern.deploader.DeploaderStub;
 import com.gtnewhorizon.gtnhlib.config.ConfigException;
 import com.gtnewhorizon.gtnhlib.config.ConfigurationManager;
+import com.gtnewhorizon.gtnhmixins.builders.IMixins;
 
 import cpw.mods.fml.relauncher.IFMLLoadingPlugin;
 import industries.angelic.angellib.core.AngelEarlyMixinLoader;
@@ -40,6 +41,6 @@ public class EarlyMixinLoader extends AngelEarlyMixinLoader {
 
     @Override
     public List<String> getMixins(Set<String> loadedCoreMods) {
-        return Mixins.getEarlyMixinsForLoader();
+        return IMixins.getEarlyMixins(Mixins.class, loadedCoreMods);
     }
 }
