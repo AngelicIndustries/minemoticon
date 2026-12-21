@@ -59,14 +59,14 @@ dependencies {
     shadowImplementation("com.falsepattern:falsepatternlib-mc1.7.10:${fplibDepLoaderVersion}:deploader_stub") // LGPL 3.0
 
     //runtimeOnlyNonPublishable("com.github.GTNewHorizons:NotEnoughItems:2.7.69-GTNH:dev")
-    runtimeOnlyNonPublishable("com.github.GTNewHorizons:Hodgepodge:2.8.24:dev")
-    runtimeOnlyNonPublishable("com.github.GTNewHorizons:NotEnoughItems:2.9.32-GTNH:dev")
+    runtimeOnlyNonPublishable("com.github.GTNewHorizons:Hodgepodge:2.8.28:dev")
+    runtimeOnlyNonPublishable("com.github.GTNewHorizons:NotEnoughItems:2.9.35-GTNH:dev")
     runtimeOnlyNonPublishable("curse.maven:archaicfix-677782:6785842")
-    runtimeOnlyNonPublishable("com.github.GTNewHorizons:Angelica:2.2.54:dev")
+    runtimeOnlyNonPublishable("com.github.GTNewHorizons:Angelica:2.2.59:dev")
     runtimeOnlyNonPublishable(rfg.deobf("curse.maven:catalogue-vintage-1465746:8384975")) // 1.0.8-1.7.10
-    runtimeOnlyNonPublishable("industries.angelic.wawelauth:WawelAuth:1.0.6:dev")
+    runtimeOnlyNonPublishable("industries.angelic.wawelauth:WawelAuth:1.0.7:dev")
 
-    implementation("com.github.GTNewHorizons:GTNHLib:0.12.18:dev")
+    implementation("com.github.GTNewHorizons:GTNHLib:0.12.21:dev")
 
     // Downloaded by DepLoader in the regular jar and bundled in the fat jar.
     fatImplementation("com.github.weisj:jsvg:${jsvgVersion}")
