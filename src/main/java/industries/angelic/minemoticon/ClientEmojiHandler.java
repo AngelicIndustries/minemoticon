@@ -120,11 +120,9 @@ public class ClientEmojiHandler {
         reloadResourceEmojis(false);
 
         // Load twemoji from bundled/cached data synchronously (instant, no network)
-        if (EmojiConfig.enableTwemoji) {
-            String localData = loadLocalEmojiJson();
-            if (localData != null) {
-                parseTwemojis(localData);
-            }
+        String localData = EmojiConfig.enableTwemoji ? loadLocalEmojiJson() : null;
+        if (localData != null) {
+            parseTwemojis(localData);
         }
 
         buildPickerData();
@@ -135,7 +133,8 @@ public class ClientEmojiHandler {
         if (EmojiConfig.enableTwemoji && EmojiConfig.checkForEmojiUpdates) {
             new Thread(() -> {
                 String updated = downloadEmojiJsonUpdate();
-                if (updated != null) {
+                // A server can return the same data with HTTP 200. Keep the atlas already loading.
+                if (updated != null && !updated.equals(localData)) {
                     Minecraft.getMinecraft()
                         .func_152344_a(() -> {
                             clearTwemojiData();

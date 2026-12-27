@@ -6,9 +6,8 @@ import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
 
 import net.minecraft.client.renderer.texture.AbstractTexture;
+import net.minecraft.client.renderer.texture.TextureUtil;
 import net.minecraft.client.resources.IResourceManager;
-
-import industries.angelic.minemoticon.render.EmojiTextureUtil;
 
 // Holds a single atlas texture with UV lookup for all glyphs.
 // Shared by all EmojiFromAtlas instances for a given font.
@@ -46,11 +45,25 @@ public class EmojiAtlas {
     // GL texture that uploads the atlas image lazily
     public static class AtlasTexture extends AbstractTexture {
 
-        private final AtomicReference<BufferedImage> pendingImage = new AtomicReference<>();
+        // AtlasBuilder calls us from its worker. Convert the PNG here, before the first render.
+        private static final class Pixels {
+
+            final int width;
+            final int height;
+            final int[] argb;
+
+            Pixels(BufferedImage image) {
+                width = image.getWidth();
+                height = image.getHeight();
+                argb = image.getRGB(0, 0, width, height, null, 0, width);
+            }
+        }
+
+        private final AtomicReference<Pixels> pendingImage = new AtomicReference<>();
         private volatile boolean uploaded;
 
         void setPendingImage(BufferedImage img) {
-            pendingImage.set(img);
+            pendingImage.set(new Pixels(img));
         }
 
         public boolean isUploaded() {
@@ -65,9 +78,11 @@ public class EmojiAtlas {
         @Override
         public int getGlTextureId() {
             int id = super.getGlTextureId();
-            BufferedImage img = pendingImage.getAndSet(null);
+            Pixels img = pendingImage.getAndSet(null);
             if (img != null) {
-                EmojiTextureUtil.uploadFilteredTexture(id, img);
+                // allocateTexture binds id. Upload level zero with the same linear filter and repeat wrap.
+                TextureUtil.allocateTexture(id, img.width, img.height);
+                TextureUtil.uploadTextureMipmap(new int[][] { img.argb }, img.width, img.height, 0, 0, true, false);
                 uploaded = true;
             }
             return id;
