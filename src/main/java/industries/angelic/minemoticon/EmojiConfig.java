@@ -10,6 +10,10 @@ public class EmojiConfig {
     @Config.DefaultBoolean(true)
     public static boolean enableTwemoji;
 
+    @Config.Comment("Keep the original reset icon on Forge config screens instead of the comet emoji")
+    @Config.DefaultBoolean(true)
+    public static boolean preserveForgeResetIcon;
+
     @Config.Comment("Max concurrent emoji image downloads")
     @Config.DefaultInt(4)
     @Config.RangeInt(min = 1, max = 16)

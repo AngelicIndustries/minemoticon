@@ -199,6 +199,7 @@ public abstract class MixinFontRenderer implements FontRendererEmojiCompat {
         if (minemoticon$measuringWidth) return;
         if (ClientEmojiHandler.getFontStack() == null) return;
         if (minemoticon$isSplashFontRenderer()) return;
+        if (EmojiRenderer.useVanillaForgeResetIcon(text)) return;
 
         minemoticon$measuringWidth = true;
         try {
@@ -268,6 +269,7 @@ public abstract class MixinFontRenderer implements FontRendererEmojiCompat {
     @Inject(method = "renderStringAtPos", at = @At("HEAD"), cancellable = true)
     private void minemoticon$renderWithEmojis(String text, boolean shadow, CallbackInfo ci) {
         if (!minemoticon$canRenderCompat()) return;
+        if (EmojiRenderer.useVanillaForgeResetIcon(text)) return;
 
         ci.cancel();
         minemoticon$renderStringAtPosCompat(text, shadow);
@@ -1049,6 +1051,7 @@ public abstract class MixinFontRenderer implements FontRendererEmojiCompat {
         if (text == null || ClientEmojiHandler.getFontStack() == null) {
             return false;
         }
+        if (EmojiRenderer.useVanillaForgeResetIcon(text)) return false;
         text = TextStyleCompat.normalize(text);
         if (EmojiRenderer.parse(text) != null) {
             return true;

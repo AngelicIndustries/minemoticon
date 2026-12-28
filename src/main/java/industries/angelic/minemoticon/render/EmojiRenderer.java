@@ -11,7 +11,12 @@ import net.minecraft.client.renderer.Tessellator;
 
 import org.lwjgl.opengl.GL11;
 
+import cpw.mods.fml.client.config.GuiConfig;
+import cpw.mods.fml.client.config.GuiEditArray;
+import cpw.mods.fml.client.config.GuiSelectString;
+import cpw.mods.fml.client.config.GuiUtils;
 import industries.angelic.minemoticon.ClientEmojiHandler;
+import industries.angelic.minemoticon.EmojiConfig;
 import industries.angelic.minemoticon.api.Emoji;
 import industries.angelic.minemoticon.api.EmojiFromResource;
 import industries.angelic.minemoticon.api.RenderableEmoji;
@@ -42,6 +47,13 @@ public class EmojiRenderer {
     // When true, parse() returns null unconditionally. Used by the picker
     // info bar to render :colon: text without the font mixin replacing it.
     public static boolean bypass = false;
+
+    // Forge measures and draws the reset glyph separately from the button label.
+    public static boolean useVanillaForgeResetIcon(String text) {
+        if (!GuiUtils.RESET_CHAR.equals(text) || !EmojiConfig.preserveForgeResetIcon) return false;
+        var screen = Minecraft.getMinecraft().currentScreen;
+        return screen instanceof GuiConfig || screen instanceof GuiEditArray || screen instanceof GuiSelectString;
+    }
 
     // Returns null if no emojis found. Otherwise returns a list where each
     // element is either a String (text) or an EmojiFromTwitmoji.
