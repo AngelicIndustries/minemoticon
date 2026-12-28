@@ -352,7 +352,8 @@ public abstract class MixinFontRenderer implements FontRendererEmojiCompat {
                 continue;
             }
 
-            EmojiRenderer.EmojiMatch emoji = matchEmoji ? EmojiRenderer.matchAt(text, i) : null;
+            boolean wailaIcon = EmojiRenderer.useVanillaWailaIcon(text, i);
+            EmojiRenderer.EmojiMatch emoji = matchEmoji && !wailaIcon ? EmojiRenderer.matchAt(text, i) : null;
             if (emoji != null) {
                 if (vanillaBuf.length() > 0) {
                     minemoticon$flushVanillaText(vanillaBuf, shadow, vanillaRunStyle);
@@ -371,7 +372,7 @@ public abstract class MixinFontRenderer implements FontRendererEmojiCompat {
             int cp = text.codePointAt(i);
             int charCount = Character.charCount(cp);
 
-            FontSource source = stack.resolve(cp);
+            FontSource source = wailaIcon ? null : stack.resolve(cp);
             boolean isVanilla = source == null || source instanceof MinecraftFontSource;
             boolean isTextRunSource = minemoticon$isTextRunSource(source);
 
@@ -698,7 +699,9 @@ public abstract class MixinFontRenderer implements FontRendererEmojiCompat {
             int tokenEnd = TextStyleCompat.tokenEnd(text, i);
             boolean token = tokenEnd > i;
             EmojiRenderer.EscapeMatch escaped = !token && matchEmoji ? EmojiRenderer.matchEscapeAt(text, i) : null;
-            EmojiRenderer.EmojiMatch emoji = !token && escaped == null && matchEmoji ? EmojiRenderer.matchAt(text, i)
+            boolean wailaIcon = EmojiRenderer.useVanillaWailaIcon(text, i);
+            EmojiRenderer.EmojiMatch emoji = !token && escaped == null && matchEmoji && !wailaIcon
+                ? EmojiRenderer.matchAt(text, i)
                 : null;
             if (token || escaped != null || emoji != null) {
                 if (vanillaBuf.length() > 0) {
@@ -745,7 +748,7 @@ public abstract class MixinFontRenderer implements FontRendererEmojiCompat {
             int cp = text.codePointAt(i);
             int charCount = Character.charCount(cp);
 
-            FontSource source = stack.resolve(cp);
+            FontSource source = wailaIcon ? null : stack.resolve(cp);
             boolean isVanilla = source == null || source instanceof MinecraftFontSource;
             boolean isTextRunSource = minemoticon$isTextRunSource(source);
 

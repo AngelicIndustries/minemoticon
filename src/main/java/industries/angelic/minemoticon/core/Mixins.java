@@ -11,6 +11,9 @@ public enum Mixins implements IMixins {
     ANGELICA_FONT(new MixinBuilder("Draw emojis in Angelica's batched text").setPhase(Phase.EARLY)
         .addRequiredMod(TargetMod.ANGELICA)
         .addClientMixins("angelica.MixinBatchingFontRenderer")),
+    WAILA_ICONS(new MixinBuilder("Keep WAILA's harvest icons in the Minecraft font").setPhase(Phase.LATE)
+        .addRequiredMod(TargetMod.WAILA)
+        .addClientMixins("waila.MixinDisplayUtil")),
     TEXT_INPUT(new MixinBuilder("Emoji input in chat, signs, books and the anvil").setPhase(Phase.EARLY)
         .addCommonMixins("minecraft.MixinContainerRepair")
         .addClientMixins(

@@ -33,6 +33,7 @@ public class EmojiRenderer {
     private static final int MAX_COLON_ALIAS_LENGTH = 64;
     private static final ParseCacheEntry NO_MATCH = new ParseCacheEntry(null, null);
     private static final ThreadLocal<Boolean> COLON_ALIAS_MATCHING = new ThreadLocal<>();
+    private static final ThreadLocal<Boolean> WAILA_ICONS = new ThreadLocal<>();
     private static final Map<String, ParseCacheEntry> PARSE_CACHE = new LinkedHashMap<String, ParseCacheEntry>(
         MAX_PARSE_CACHE_ENTRIES,
         0.75f,
@@ -53,6 +54,20 @@ public class EmojiRenderer {
         if (!GuiUtils.RESET_CHAR.equals(text) || !EmojiConfig.preserveForgeResetIcon) return false;
         var screen = Minecraft.getMinecraft().currentScreen;
         return screen instanceof GuiConfig || screen instanceof GuiEditArray || screen instanceof GuiSelectString;
+    }
+
+    public static boolean setWailaIcons(boolean enabled) {
+        boolean previous = Boolean.TRUE.equals(WAILA_ICONS.get());
+        WAILA_ICONS.set(enabled);
+        return previous;
+    }
+
+    // WAILA Harvestability embeds these in colored text. Leave explicit emoji sequences alone.
+    public static boolean useVanillaWailaIcon(String text, int index) {
+        char c = text.charAt(index);
+        if (c != '\u2714' && c != '\u2718' && c != '\u2702' && c != '\u2712') return false;
+        return Boolean.TRUE.equals(WAILA_ICONS.get())
+            && (index + 1 == text.length() || text.charAt(index + 1) != '\uFE0F');
     }
 
     // Returns null if no emojis found. Otherwise returns a list where each

@@ -14,6 +14,10 @@ public class EmojiConfig {
     @Config.DefaultBoolean(true)
     public static boolean preserveForgeResetIcon;
 
+    @Config.Comment("Keep the original check, cross, scissors and pen icons in WAILA tooltips")
+    @Config.DefaultBoolean(true)
+    public static boolean preserveWailaIcons;
+
     @Config.Comment("Max concurrent emoji image downloads")
     @Config.DefaultInt(4)
     @Config.RangeInt(min = 1, max = 16)
