@@ -82,7 +82,7 @@ public abstract class MixinBatchingFontRenderer {
     }
 
     private boolean minemoticon$shouldUseCompatString(String text) {
-        if (EmojiRenderer.useVanillaForgeResetIcon(text)) return false;
+        if (EmojiRenderer.useVanillaConfigIcon(text)) return false;
         if (EmojiRenderer.parse(text) != null) {
             return true;
         }

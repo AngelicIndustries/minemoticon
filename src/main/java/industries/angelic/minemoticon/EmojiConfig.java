@@ -14,6 +14,10 @@ public class EmojiConfig {
     @Config.DefaultBoolean(true)
     public static boolean preserveForgeResetIcon;
 
+    @Config.Comment("Keep the original navigation and dropdown arrows on Carbon Config screens")
+    @Config.DefaultBoolean(true)
+    public static boolean preserveCarbonConfigIcons;
+
     @Config.Comment("Keep the original check, cross, scissors and pen icons in WAILA tooltips")
     @Config.DefaultBoolean(true)
     public static boolean preserveWailaIcons;

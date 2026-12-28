@@ -49,11 +49,32 @@ public class EmojiRenderer {
     // info bar to render :colon: text without the font mixin replacing it.
     public static boolean bypass = false;
 
-    // Forge measures and draws the reset glyph separately from the button label.
-    public static boolean useVanillaForgeResetIcon(String text) {
-        if (!GuiUtils.RESET_CHAR.equals(text) || !EmojiConfig.preserveForgeResetIcon) return false;
+    // Both GUIs measure and draw these icons separately from their labels.
+    public static boolean useVanillaConfigIcon(String text) {
+        if (GuiUtils.RESET_CHAR.equals(text)) {
+            if (!EmojiConfig.preserveForgeResetIcon) return false;
+            var screen = Minecraft.getMinecraft().currentScreen;
+            return screen instanceof GuiConfig || screen instanceof GuiEditArray || screen instanceof GuiSelectString;
+        }
+
+        // Carbon's buttons use plain text. Its dropdowns use a chat component with a trailing reset.
+        if (text == null || (text.length() != 1 && text.length() != 3)) return false;
+        if (!EmojiConfig.preserveCarbonConfigIcons || "\u25B6\u25C0\u25B2\u25BC".indexOf(text.charAt(0)) < 0) {
+            return false;
+        }
+        if (text.length() == 3 && !text.endsWith("\u00A7r")) return false;
+
         var screen = Minecraft.getMinecraft().currentScreen;
-        return screen instanceof GuiConfig || screen instanceof GuiEditArray || screen instanceof GuiSelectString;
+        if (screen == null) return false;
+        // Include mod-defined Carbon screens without requiring Carbon Config on the classpath.
+        for (Class<?> type = screen.getClass(); type != null; type = type.getSuperclass()) {
+            String name = type.getName();
+            if (name.equals("carbonconfiglib.gui.base.screen.BaseCarbonScreen")
+                || name.equals("carbonconfiglib.gui.base.screen.LayeredScreen")) {
+                return true;
+            }
+        }
+        return false;
     }
 
     public static boolean setWailaIcons(boolean enabled) {
