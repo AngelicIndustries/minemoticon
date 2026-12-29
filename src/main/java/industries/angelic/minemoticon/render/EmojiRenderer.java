@@ -49,12 +49,16 @@ public class EmojiRenderer {
     // info bar to render :colon: text without the font mixin replacing it.
     public static boolean bypass = false;
 
-    // Both GUIs measure and draw these icons separately from their labels.
+    // These GUIs measure and draw these icons separately from their labels.
     public static boolean useVanillaConfigIcon(String text) {
         if (GuiUtils.RESET_CHAR.equals(text)) {
             if (!EmojiConfig.preserveForgeResetIcon) return false;
             var screen = Minecraft.getMinecraft().currentScreen;
-            return screen instanceof GuiConfig || screen instanceof GuiEditArray || screen instanceof GuiSelectString;
+            return screen instanceof GuiConfig || screen instanceof GuiEditArray
+                || screen instanceof GuiSelectString
+                || (screen != null && screen.getClass()
+                    .getName()
+                    .equals("industries.angelic.panoramaxxing.client.PanoramaPreview"));
         }
 
         // Carbon's buttons use plain text. Its dropdowns use a chat component with a trailing reset.

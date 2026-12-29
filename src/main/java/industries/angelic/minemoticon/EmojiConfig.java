@@ -10,7 +10,7 @@ public class EmojiConfig {
     @Config.DefaultBoolean(true)
     public static boolean enableTwemoji;
 
-    @Config.Comment("Keep the original reset icon on Forge config screens instead of the comet emoji")
+    @Config.Comment("Keep the original reset icon in Forge config screens and the Panoramaxxing editor instead of the comet emoji")
     @Config.DefaultBoolean(true)
     public static boolean preserveForgeResetIcon;
 
