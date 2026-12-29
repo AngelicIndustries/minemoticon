@@ -12,12 +12,15 @@ import com.gtnewhorizon.gtnhlib.config.ConfigException;
 import cpw.mods.fml.common.FMLCommonHandler;
 import cpw.mods.fml.common.Loader;
 import cpw.mods.fml.common.event.FMLInitializationEvent;
+import cpw.mods.fml.common.event.FMLInterModComms;
 import cpw.mods.fml.common.eventhandler.SubscribeEvent;
 import cpw.mods.fml.common.gameevent.TickEvent;
 import cpw.mods.fml.common.network.FMLNetworkEvent;
 import industries.angelic.minemoticon.command.CommandEmojiAngelicaTest;
 import industries.angelic.minemoticon.config.FontSelectionScreen;
 import industries.angelic.minemoticon.config.MinemoticonGuiConfig;
+import industries.angelic.minemoticon.config.PackManagementScreen;
+import industries.angelic.minemoticon.config.ServerEmojiManagementScreen;
 import industries.angelic.minemoticon.font.GlyphCache;
 import industries.angelic.minemoticon.network.EmoteClientHandler;
 import industries.angelic.minemoticon.network.ServerEmojiManagerClient;
@@ -37,6 +40,20 @@ public class ClientProxy extends CommonProxy {
     @Override
     public void init(FMLInitializationEvent event) {
         super.init(event);
+        if (Loader.isModLoaded("carbonconfig") && Loader.isModLoaded("adventuraarcanacore")) {
+            FMLInterModComms.sendMessage(
+                "adventuraarcanacore",
+                "carbonScreen.minemoticon.configgui.fonts",
+                FontSelectionScreen.class.getName());
+            FMLInterModComms.sendMessage(
+                "adventuraarcanacore",
+                "carbonScreen.minemoticon.configgui.packs",
+                PackManagementScreen.class.getName());
+            FMLInterModComms.sendMessage(
+                "adventuraarcanacore",
+                "carbonScreenInGame.minemoticon.configgui.cache",
+                ServerEmojiManagementScreen.class.getName());
+        }
         ClientEmojiHandler.setup();
         if (Minemoticon.isDebugMode() && Loader.isModLoaded("angelica")) {
             ClientCommandHandler.instance.registerCommand(new CommandEmojiAngelicaTest());

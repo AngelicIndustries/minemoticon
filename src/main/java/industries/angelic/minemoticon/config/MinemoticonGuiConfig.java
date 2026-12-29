@@ -41,7 +41,9 @@ public class MinemoticonGuiConfig extends SimpleGuiConfig {
 
         this.buttonList.add(new GuiButton(BTN_SELECT_FONT, x, btnY, btnW, 20, "\uD83C\uDFA8 Fonts"));
         x += btnW + gap;
-        this.buttonList.add(new GuiButton(BTN_SERVER_EMOJIS, x, btnY, btnW, 20, "\u2601 Server Cache"));
+        GuiButton serverCache = new GuiButton(BTN_SERVER_EMOJIS, x, btnY, btnW, 20, "\u2601 Server Cache");
+        serverCache.enabled = mc.theWorld != null && mc.thePlayer != null;
+        this.buttonList.add(serverCache);
         x += btnW + gap;
         this.buttonList.add(new GuiButton(BTN_MANAGE_PACKS, x, btnY, btnW, 20, "\u270F Emoji Packs"));
     }
@@ -53,7 +55,7 @@ public class MinemoticonGuiConfig extends SimpleGuiConfig {
             return;
         }
         if (button.id == BTN_SERVER_EMOJIS) {
-            mc.displayGuiScreen(new ServerEmojiManagementScreen(this));
+            if (button.enabled) mc.displayGuiScreen(new ServerEmojiManagementScreen(this));
             return;
         }
         if (button.id == BTN_MANAGE_PACKS) {
