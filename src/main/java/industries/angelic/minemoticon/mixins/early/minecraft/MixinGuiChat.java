@@ -14,7 +14,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 import com.gtnewhorizon.gtnhlib.config.ConfigException;
 
-import industries.angelic.minemoticon.config.MinemoticonGuiConfig;
+import industries.angelic.minemoticon.config.MinemoticonGuiConfigFactory;
 import industries.angelic.minemoticon.gui.EmojiPickerGui;
 import industries.angelic.minemoticon.gui.EmojiSuggestionHelper;
 
@@ -68,7 +68,7 @@ public abstract class MixinGuiChat extends GuiScreen {
 
         if (minemoticon$picker.shouldOpenConfig()) {
             try {
-                mc.displayGuiScreen(new MinemoticonGuiConfig(this));
+                mc.displayGuiScreen(MinemoticonGuiConfigFactory.forChat(this));
             } catch (ConfigException ignored) {}
             ci.cancel();
             return;

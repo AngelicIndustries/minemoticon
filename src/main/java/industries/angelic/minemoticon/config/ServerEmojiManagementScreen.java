@@ -38,7 +38,6 @@ public class ServerEmojiManagementScreen extends GuiScreen {
     private static final int CARD_HEIGHT = 42;
     private static final int CARD_GAP = 6;
     private static final int LIST_SCROLL_STEP = 18;
-    private static final float LIST_SCROLL_LERP = 0.35F;
 
     private final GuiScreen parent;
     private final List<OwnerEmojiEntry> entries = new ArrayList<>();
@@ -50,10 +49,7 @@ public class ServerEmojiManagementScreen extends GuiScreen {
     private int listH;
     private int scrollbarX;
     private int maxScroll;
-    private int scroll;
-    private float scrollVisual;
-    private boolean draggingScrollbar;
-    private int scrollbarDragOffset;
+    private final ListScroll scroll = new ListScroll();
     private long usedBytes;
     private long quotaBytes;
     private int usedCount;
@@ -89,18 +85,14 @@ public class ServerEmojiManagementScreen extends GuiScreen {
 
         ServerEmojiManagerClient.requestList();
         applySnapshot(ServerEmojiManagerClient.snapshot());
-        snapScroll();
+        scroll.snapTo(scroll.target());
     }
 
     @Override
     public void updateScreen() {
         super.updateScreen();
         applySnapshot(ServerEmojiManagerClient.snapshot());
-        if (Math.abs(scrollVisual - scroll) < 0.5F) {
-            scrollVisual = scroll;
-        } else {
-            scrollVisual += (scroll - scrollVisual) * LIST_SCROLL_LERP;
-        }
+        scroll.tick();
     }
 
     @Override
@@ -136,7 +128,7 @@ public class ServerEmojiManagementScreen extends GuiScreen {
     protected void mouseClicked(int mouseX, int mouseY, int button) {
         if (button == 0) {
             if (isInsideScrollbar(mouseX, mouseY)) {
-                beginScrollbarDrag(mouseY);
+                scroll.grab(listY, listH, maxScroll);
                 return;
             }
 
@@ -152,18 +144,9 @@ public class ServerEmojiManagementScreen extends GuiScreen {
     }
 
     @Override
-    protected void mouseClickMove(int mouseX, int mouseY, int clickedMouseButton, long timeSinceLastClick) {
-        if (clickedMouseButton == 0 && draggingScrollbar) {
-            updateScrollbarDrag(mouseY);
-            return;
-        }
-        super.mouseClickMove(mouseX, mouseY, clickedMouseButton, timeSinceLastClick);
-    }
-
-    @Override
     protected void mouseMovedOrUp(int mouseX, int mouseY, int state) {
-        if (state != -1) {
-            draggingScrollbar = false;
+        if (state == 0) {
+            scroll.release();
         }
         super.mouseMovedOrUp(mouseX, mouseY, state);
     }
@@ -188,12 +171,13 @@ public class ServerEmojiManagementScreen extends GuiScreen {
         int mouseX = Mouse.getEventX() * width / mc.displayWidth;
         int mouseY = height - Mouse.getEventY() * height / mc.displayHeight - 1;
         if (isInsideList(mouseX, mouseY)) {
-            scroll = clamp(scroll - Integer.signum(delta) * LIST_SCROLL_STEP, 0, maxScroll);
+            scroll.wheel(-Integer.signum(delta) * LIST_SCROLL_STEP, maxScroll);
         }
     }
 
     @Override
     public void drawScreen(int mouseX, int mouseY, float partialTicks) {
+        scroll.beginFrame(maxScroll);
         drawDefaultBackground();
         tooltipText = null;
 
@@ -257,7 +241,7 @@ public class ServerEmojiManagementScreen extends GuiScreen {
         enableScissor(listX, listY, listW + 1, listH);
         for (int i = 0; i < entries.size(); i++) {
             OwnerEmojiEntry entry = entries.get(i);
-            int y = listY + i * (CARD_HEIGHT + CARD_GAP) - getRenderedScroll();
+            int y = listY + i * (CARD_HEIGHT + CARD_GAP) - scroll.rendered();
             if (y + CARD_HEIGHT < listY || y > listY + listH) {
                 continue;
             }
@@ -337,7 +321,7 @@ public class ServerEmojiManagementScreen extends GuiScreen {
         Gui.drawRect(scrollbarX, listY, scrollbarX + LIST_SCROLLBAR_W, listY + listH, 0x30FFFFFF);
         int thumbH = getScrollbarThumbHeight();
         int travel = listH - thumbH;
-        int thumbY = listY + (travel <= 0 ? 0 : (int) ((float) getRenderedScroll() / maxScroll * travel));
+        int thumbY = listY + (travel <= 0 ? 0 : (int) ((float) scroll.rendered() / maxScroll * travel));
         boolean hovered = mouseX >= scrollbarX - 2 && mouseX <= scrollbarX + LIST_SCROLLBAR_W + 2
             && mouseY >= listY
             && mouseY <= listY + listH;
@@ -389,7 +373,7 @@ public class ServerEmojiManagementScreen extends GuiScreen {
             return null;
         }
         for (int i = 0; i < entries.size(); i++) {
-            int y = listY + i * (CARD_HEIGHT + CARD_GAP) - getRenderedScroll();
+            int y = listY + i * (CARD_HEIGHT + CARD_GAP) - scroll.rendered();
             if (mouseX >= listX && mouseX <= listX + listW && mouseY >= y && mouseY <= y + CARD_HEIGHT) {
                 return entries.get(i);
             }
@@ -402,7 +386,7 @@ public class ServerEmojiManagementScreen extends GuiScreen {
         if (index < 0) {
             return false;
         }
-        int y = listY + index * (CARD_HEIGHT + CARD_GAP) - getRenderedScroll();
+        int y = listY + index * (CARD_HEIGHT + CARD_GAP) - scroll.rendered();
         int deleteX = listX + listW - 18;
         return mouseX >= deleteX && mouseX <= deleteX + 12 && mouseY >= y + 6 && mouseY <= y + 18;
     }
@@ -420,29 +404,6 @@ public class ServerEmojiManagementScreen extends GuiScreen {
             && mouseY <= listY + listH;
     }
 
-    private void beginScrollbarDrag(int mouseY) {
-        draggingScrollbar = true;
-        int thumbY = getScrollbarThumbY();
-        int thumbH = getScrollbarThumbHeight();
-        scrollbarDragOffset = mouseY >= thumbY && mouseY <= thumbY + thumbH ? mouseY - thumbY : thumbH / 2;
-        updateScrollbarDrag(mouseY);
-    }
-
-    private void updateScrollbarDrag(int mouseY) {
-        int thumbH = getScrollbarThumbHeight();
-        int travel = listH - thumbH;
-        if (travel <= 0 || maxScroll <= 0) {
-            scroll = 0;
-            snapScroll();
-            return;
-        }
-
-        int thumbY = clamp(mouseY - scrollbarDragOffset, listY, listY + travel);
-        float ratio = (float) (thumbY - listY) / (float) travel;
-        scroll = clamp(Math.round(ratio * maxScroll), 0, maxScroll);
-        snapScroll();
-    }
-
     private int getScrollbarThumbHeight() {
         if (maxScroll <= 0) {
             return listH;
@@ -451,26 +412,11 @@ public class ServerEmojiManagementScreen extends GuiScreen {
         return Math.max(12, (int) (listH * viewRatio));
     }
 
-    private int getScrollbarThumbY() {
-        int thumbH = getScrollbarThumbHeight();
-        int travel = listH - thumbH;
-        return listY + (travel <= 0 ? 0 : (int) ((float) getRenderedScroll() / maxScroll * travel));
-    }
-
     private void recomputeMaxScroll() {
         int contentHeight = entries.isEmpty() ? 0
             : entries.size() * CARD_HEIGHT + Math.max(0, entries.size() - 1) * CARD_GAP;
         maxScroll = Math.max(0, contentHeight - listH);
-        scroll = clamp(scroll, 0, maxScroll);
-        scrollVisual = clamp(Math.round(scrollVisual), 0, maxScroll);
-    }
-
-    private void snapScroll() {
-        scrollVisual = scroll;
-    }
-
-    private int getRenderedScroll() {
-        return Math.round(scrollVisual);
+        scroll.clampTo(maxScroll);
     }
 
     private String formatQuotaText() {

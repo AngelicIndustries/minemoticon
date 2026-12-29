@@ -30,6 +30,7 @@ import industries.angelic.minemoticon.EmojiPackLoader;
 import industries.angelic.minemoticon.Minemoticon;
 import industries.angelic.minemoticon.api.FileTexture;
 import industries.angelic.minemoticon.api.RenderableEmoji;
+import industries.angelic.minemoticon.compat.ScrollAxis;
 import industries.angelic.minemoticon.network.EmoteClientHandler;
 import industries.angelic.minemoticon.render.EmojiRenderer;
 
@@ -56,7 +57,6 @@ public class PackManagementScreen extends GuiScreen implements DropListener {
     private static final int EMOJI_CELL = 12;
     private static final int EMOJI_GRID_ROWS = 3;
     private static final int LIST_SCROLL_STEP = 20;
-    private static final float LIST_SCROLL_LERP = 0.35F;
     private static final int STATUS_DURATION_MS = 3500;
     private static final String DEFAULT_NEW_PACK_DISPLAY_NAME = "New Pack";
     private static final String[] SUPPORTED_EXTENSIONS = { "png", "jpg", "jpeg", "gif", "qoi", "webp" };
@@ -71,12 +71,9 @@ public class PackManagementScreen extends GuiScreen implements DropListener {
     private int listH;
     private int listScrollbarX;
     private int maxListScroll;
-    private int listScroll;
-    private float listScrollVisual;
-    private boolean draggingListScrollbar;
-    private int listScrollbarDragOffset;
+    private final ListScroll listScroll = new ListScroll();
     private PackCard draggingEmojiScrollbarCard;
-    private int emojiScrollbarDragOffset;
+    private final ThumbDrag emojiDrag = new ThumbDrag();
 
     private String tooltipText;
     private int tooltipX;
@@ -125,17 +122,13 @@ public class PackManagementScreen extends GuiScreen implements DropListener {
             pendingNewPackName = null;
             createNewPack(requestedName);
         }
-        snapListScroll();
+        listScroll.snapTo(listScroll.target());
     }
 
     @Override
     public void updateScreen() {
         super.updateScreen();
-        if (Math.abs(listScrollVisual - listScroll) < 0.5F) {
-            listScrollVisual = listScroll;
-        } else {
-            listScrollVisual += (listScroll - listScrollVisual) * LIST_SCROLL_LERP;
-        }
+        listScroll.tick();
         for (PackCard card : packCards) {
             card.tick();
         }
@@ -143,6 +136,8 @@ public class PackManagementScreen extends GuiScreen implements DropListener {
 
     @Override
     public void drawScreen(int mouseX, int mouseY, float partialTicks) {
+        listScroll.beginFrame(maxListScroll);
+        updateEmojiDrag(false);
         drawDefaultBackground();
         tooltipText = null;
 
@@ -194,7 +189,7 @@ public class PackManagementScreen extends GuiScreen implements DropListener {
     protected void mouseClicked(int mouseX, int mouseY, int button) {
         if (button == 0) {
             if (isInsideListScrollbar(mouseX, mouseY)) {
-                beginListScrollbarDrag(mouseY);
+                listScroll.grab(listY, listH, maxListScroll);
                 return;
             }
 
@@ -204,14 +199,14 @@ public class PackManagementScreen extends GuiScreen implements DropListener {
             }
 
             for (PackCard card : packCards) {
-                if (!card.updateLayout(listX, card.computeY(listY, getRenderedListScroll()), listW, listH)) {
+                if (!card.updateLayout(listX, card.computeY(listY, listScroll.rendered()), listW, listH)) {
                     card.blur();
                 }
             }
 
             PackCard clickedCard = findVisibleCard(mouseX, mouseY);
             if (clickedCard != null && clickedCard.isInsideEmojiScrollbar(mouseX, mouseY)) {
-                beginEmojiScrollbarDrag(clickedCard, mouseY);
+                beginEmojiScrollbarDrag(clickedCard);
                 return;
             }
 
@@ -243,26 +238,10 @@ public class PackManagementScreen extends GuiScreen implements DropListener {
     }
 
     @Override
-    protected void mouseClickMove(int mouseX, int mouseY, int clickedMouseButton, long timeSinceLastClick) {
-        if (clickedMouseButton == 0) {
-            if (draggingListScrollbar) {
-                updateListScrollbarDrag(mouseY);
-                return;
-            }
-            if (draggingEmojiScrollbarCard != null) {
-                draggingEmojiScrollbarCard.updateEmojiScrollbarDrag(mouseY, emojiScrollbarDragOffset);
-                return;
-            }
-        }
-
-        super.mouseClickMove(mouseX, mouseY, clickedMouseButton, timeSinceLastClick);
-    }
-
-    @Override
     protected void mouseMovedOrUp(int mouseX, int mouseY, int state) {
-        if (state != -1) {
-            draggingListScrollbar = false;
-            draggingEmojiScrollbarCard = null;
+        if (state == 0) {
+            listScroll.release();
+            updateEmojiDrag(true);
         }
         super.mouseMovedOrUp(mouseX, mouseY, state);
     }
@@ -317,7 +296,7 @@ public class PackManagementScreen extends GuiScreen implements DropListener {
         if (mouseX >= listX && mouseX <= listX + listW + LIST_SCROLLBAR_W + 6
             && mouseY >= listY
             && mouseY <= listY + listH) {
-            listScroll = clamp(listScroll - steps * LIST_SCROLL_STEP, 0, maxListScroll);
+            listScroll.wheel(-steps * LIST_SCROLL_STEP, maxListScroll);
         }
     }
 
@@ -346,7 +325,7 @@ public class PackManagementScreen extends GuiScreen implements DropListener {
         }
 
         for (PackCard card : packCards) {
-            int cardY = card.computeY(listY, getRenderedListScroll());
+            int cardY = card.computeY(listY, listScroll.rendered());
             if (!card.updateLayout(listX, cardY, listW, listH)) {
                 continue;
             }
@@ -365,7 +344,7 @@ public class PackManagementScreen extends GuiScreen implements DropListener {
         float viewRatio = (float) listH / (float) (listH + maxListScroll);
         int thumbH = Math.max(12, (int) (listH * viewRatio));
         int travel = listH - thumbH;
-        int thumbY = listY + (travel <= 0 ? 0 : (int) ((float) getRenderedListScroll() / maxListScroll * travel));
+        int thumbY = listY + (travel <= 0 ? 0 : (int) ((float) listScroll.rendered() / maxListScroll * travel));
         boolean hovered = mouseX >= listScrollbarX - 2 && mouseX <= listScrollbarX + LIST_SCROLLBAR_W + 2
             && mouseY >= listY
             && mouseY <= listY + listH;
@@ -494,57 +473,21 @@ public class PackManagementScreen extends GuiScreen implements DropListener {
             && mouseY <= listY + listH;
     }
 
-    private void beginListScrollbarDrag(int mouseY) {
-        draggingListScrollbar = true;
-        int thumbY = getListScrollbarThumbY();
-        int thumbH = getListScrollbarThumbHeight();
-        if (mouseY >= thumbY && mouseY <= thumbY + thumbH) {
-            listScrollbarDragOffset = mouseY - thumbY;
-        } else {
-            listScrollbarDragOffset = thumbH / 2;
-        }
-        updateListScrollbarDrag(mouseY);
-    }
-
-    private void updateListScrollbarDrag(int mouseY) {
-        int thumbH = getListScrollbarThumbHeight();
-        int travel = listH - thumbH;
-        if (travel <= 0 || maxListScroll <= 0) {
-            listScroll = 0;
-            snapListScroll();
-            return;
-        }
-
-        int thumbY = clamp(mouseY - listScrollbarDragOffset, listY, listY + travel);
-        float ratio = (float) (thumbY - listY) / (float) travel;
-        listScroll = clamp(Math.round(ratio * maxListScroll), 0, maxListScroll);
-        snapListScroll();
-    }
-
-    private int getListScrollbarThumbHeight() {
-        if (maxListScroll <= 0) {
-            return listH;
-        }
-        float viewRatio = (float) listH / (float) (listH + maxListScroll);
-        return Math.max(12, (int) (listH * viewRatio));
-    }
-
-    private int getListScrollbarThumbY() {
-        int thumbH = getListScrollbarThumbHeight();
-        int travel = listH - thumbH;
-        return listY + (travel <= 0 ? 0 : (int) ((float) getRenderedListScroll() / maxListScroll * travel));
-    }
-
-    private void beginEmojiScrollbarDrag(PackCard card, int mouseY) {
+    private void beginEmojiScrollbarDrag(PackCard card) {
         draggingEmojiScrollbarCard = card;
-        int thumbY = card.getEmojiScrollbarThumbY();
-        int thumbH = card.getEmojiScrollbarThumbHeight();
-        if (mouseY >= thumbY && mouseY <= thumbY + thumbH) {
-            emojiScrollbarDragOffset = mouseY - thumbY;
-        } else {
-            emojiScrollbarDragOffset = thumbH / 2;
-        }
-        card.updateEmojiScrollbarDrag(mouseY, emojiScrollbarDragOffset);
+        card.emojiAxis.stop();
+        emojiDrag.begin(
+            card.emojiBoxY + 1,
+            card.emojiBoxH - 2,
+            card.getEmojiScrollbarThumbHeight(),
+            card.emojiScrollRows,
+            card.getMaxEmojiScrollRows());
+    }
+
+    private void updateEmojiDrag(boolean release) {
+        if (draggingEmojiScrollbarCard == null) return;
+        if (emojiDrag.active()) draggingEmojiScrollbarCard.emojiScrollRows = emojiDrag.position(release);
+        if (!emojiDrag.active()) draggingEmojiScrollbarCard = null;
     }
 
     private boolean handleCardClick(PackCard card, int mouseX, int mouseY) {
@@ -797,8 +740,7 @@ public class PackManagementScreen extends GuiScreen implements DropListener {
         }
 
         maxListScroll = Math.max(0, packCards.size() * (CARD_HEIGHT + CARD_GAP) - CARD_GAP - listH);
-        listScroll = clamp(listScroll, 0, maxListScroll);
-        listScrollVisual = Math.max(0.0F, Math.min(maxListScroll, listScrollVisual));
+        listScroll.clampTo(maxListScroll);
     }
 
     private PackCard findCardByFolderPath(String folderPath) {
@@ -825,18 +767,18 @@ public class PackManagementScreen extends GuiScreen implements DropListener {
 
         int rawTop = index * (CARD_HEIGHT + CARD_GAP);
         int rawBottom = rawTop + CARD_HEIGHT;
-        if (rawTop < listScroll) {
-            listScroll = rawTop;
-        } else if (rawBottom > listScroll + listH) {
-            listScroll = rawBottom - listH;
+        int target = listScroll.target();
+        if (rawTop < target) {
+            target = rawTop;
+        } else if (rawBottom > target + listH) {
+            target = rawBottom - listH;
         }
-        listScroll = clamp(listScroll, 0, maxListScroll);
-        snapListScroll();
+        listScroll.snapTo(clamp(target, 0, maxListScroll));
     }
 
     private void refreshCardLayouts() {
         for (PackCard card : packCards) {
-            card.updateLayout(listX, card.computeY(listY, getRenderedListScroll()), listW, listH);
+            card.updateLayout(listX, card.computeY(listY, listScroll.rendered()), listW, listH);
         }
     }
 
@@ -1029,14 +971,6 @@ public class PackManagementScreen extends GuiScreen implements DropListener {
         return Math.max(min, Math.min(max, value));
     }
 
-    private int getRenderedListScroll() {
-        return Math.round(listScrollVisual);
-    }
-
-    private void snapListScroll() {
-        listScrollVisual = listScroll;
-    }
-
     private static File uniquePackFolder(File root, String baseName) {
         File candidate = new File(root, baseName);
         int index = 2;
@@ -1069,7 +1003,8 @@ public class PackManagementScreen extends GuiScreen implements DropListener {
         private final GuiTextField selectedEmojiField;
         private final List<PackEmojiItem> emojis = new ArrayList<>();
 
-        private int emojiScrollRows;
+        private final ScrollAxis emojiAxis = new ScrollAxis();
+        private float emojiScrollRows;
         private PackEmojiItem selectedEmoji;
         private boolean pendingSelectedEmojiFieldFocus;
 
@@ -1247,22 +1182,28 @@ public class PackManagementScreen extends GuiScreen implements DropListener {
             int cols = getEmojiCols();
             int totalRows = getEmojiRowCount(cols);
             int maxScrollRows = Math.max(0, totalRows - EMOJI_GRID_ROWS);
-            emojiScrollRows = clamp(emojiScrollRows, 0, maxScrollRows);
+            emojiScrollRows = Math.min(maxScrollRows, emojiAxis.position(emojiScrollRows, maxScrollRows));
+            int offset = Math.round(emojiScrollRows * EMOJI_CELL);
+            int gridHeight = EMOJI_GRID_ROWS * EMOJI_CELL;
 
-            enableIntersectedScissor(emojiBoxX, emojiBoxY, emojiBoxW, emojiBoxH, listX, listY, listW + 1, listH);
+            enableIntersectedScissor(emojiBoxX, emojiBoxY + 3, emojiBoxW, gridHeight, listX, listY, listW + 1, listH);
 
             for (int index = 0; index < emojis.size(); index++) {
                 int row = index / cols;
                 int col = index % cols;
-                int drawRow = row - emojiScrollRows;
-                if (drawRow < 0 || drawRow >= EMOJI_GRID_ROWS) {
+                int drawY = row * EMOJI_CELL - offset;
+                if (drawY + EMOJI_CELL <= 0 || drawY >= gridHeight) {
                     continue;
                 }
 
                 int cellX = emojiBoxX + 3 + col * EMOJI_CELL;
-                int cellY = emojiBoxY + 3 + drawRow * EMOJI_CELL;
+                int cellY = emojiBoxY + 3 + drawY;
                 PackEmojiItem emoji = emojis.get(index);
-                boolean hovered = mouseX >= cellX && mouseX < cellX + EMOJI_CELL
+                boolean hovered = mouseY >= emojiBoxY + 3 && mouseY < emojiBoxY + 3 + gridHeight
+                    && mouseY >= listY
+                    && mouseY < listY + listH
+                    && mouseX >= cellX
+                    && mouseX < cellX + EMOJI_CELL
                     && mouseY >= cellY
                     && mouseY < cellY + EMOJI_CELL;
                 boolean selected = emoji == selectedEmoji;
@@ -1293,11 +1234,8 @@ public class PackManagementScreen extends GuiScreen implements DropListener {
             if (maxScrollRows > 0) {
                 int scrollbarX = emojiBoxX + emojiBoxW - 3;
                 Gui.drawRect(scrollbarX, emojiBoxY + 1, scrollbarX + 2, emojiBoxY + emojiBoxH - 1, 0x30FFFFFF);
-                float viewRatio = (float) EMOJI_GRID_ROWS / totalRows;
-                int thumbH = Math.max(8, (int) ((emojiBoxH - 2) * viewRatio));
-                int travel = emojiBoxH - 2 - thumbH;
-                int thumbY = emojiBoxY + 1
-                    + (travel <= 0 ? 0 : (int) ((float) emojiScrollRows / maxScrollRows * travel));
+                int thumbH = getEmojiScrollbarThumbHeight();
+                int thumbY = getEmojiScrollbarThumbY();
                 Gui.drawRect(scrollbarX, thumbY, scrollbarX + 2, thumbY + thumbH, 0x70FFFFFF);
             }
         }
@@ -1428,22 +1366,11 @@ public class PackManagementScreen extends GuiScreen implements DropListener {
         }
 
         void scrollEmojiGrid(int amount) {
-            int maxRows = Math.max(0, getEmojiRowCount(getEmojiCols()) - EMOJI_GRID_ROWS);
-            emojiScrollRows = clamp(emojiScrollRows + amount, 0, maxRows);
-        }
-
-        void updateEmojiScrollbarDrag(int mouseY, int dragOffset) {
+            if (draggingEmojiScrollbarCard == this) return;
             int maxRows = getMaxEmojiScrollRows();
-            int thumbH = getEmojiScrollbarThumbHeight();
-            int travel = emojiBoxH - 2 - thumbH;
-            if (maxRows <= 0 || travel <= 0) {
-                emojiScrollRows = 0;
-                return;
+            if (!emojiAxis.wheel(emojiScrollRows, amount, maxRows)) {
+                emojiScrollRows = clamp(Math.round(emojiScrollRows) + amount, 0, maxRows);
             }
-
-            int thumbY = clamp(mouseY - dragOffset, emojiBoxY + 1, emojiBoxY + 1 + travel);
-            float ratio = (float) (thumbY - (emojiBoxY + 1)) / (float) travel;
-            emojiScrollRows = clamp(Math.round(ratio * maxRows), 0, maxRows);
         }
 
         PackEmojiItem findEmojiAt(int mouseX, int mouseY) {
@@ -1459,12 +1386,12 @@ public class PackManagementScreen extends GuiScreen implements DropListener {
             }
 
             int col = relativeX / EMOJI_CELL;
-            int row = relativeY / EMOJI_CELL;
-            if (row < 0 || row >= EMOJI_GRID_ROWS || col < 0 || col >= cols) {
+            int row = (relativeY + Math.round(emojiScrollRows * EMOJI_CELL)) / EMOJI_CELL;
+            if (relativeY >= EMOJI_GRID_ROWS * EMOJI_CELL || col >= cols) {
                 return null;
             }
 
-            int index = (row + emojiScrollRows) * cols + col;
+            int index = row * cols + col;
             if (index < 0 || index >= emojis.size()) {
                 return null;
             }
@@ -1473,6 +1400,7 @@ public class PackManagementScreen extends GuiScreen implements DropListener {
         }
 
         void selectEmoji(PackEmojiItem emoji) {
+            emojiAxis.stop();
             selectedEmoji = emoji;
             selectedEmojiField.setText(emoji.name);
             pendingSelectedEmojiFieldFocus = true;
@@ -1481,7 +1409,7 @@ public class PackManagementScreen extends GuiScreen implements DropListener {
             int row = emojis.indexOf(emoji) / cols;
             if (row < emojiScrollRows) {
                 emojiScrollRows = row;
-            } else if (row >= emojiScrollRows + EMOJI_GRID_ROWS) {
+            } else if (row + 1 > emojiScrollRows + EMOJI_GRID_ROWS) {
                 emojiScrollRows = row - EMOJI_GRID_ROWS + 1;
             }
         }
@@ -1631,8 +1559,7 @@ public class PackManagementScreen extends GuiScreen implements DropListener {
             int maxRows = getMaxEmojiScrollRows();
             int thumbH = getEmojiScrollbarThumbHeight();
             int travel = emojiBoxH - 2 - thumbH;
-            return emojiBoxY + 1
-                + (travel <= 0 || maxRows <= 0 ? 0 : (int) ((float) emojiScrollRows / maxRows * travel));
+            return emojiBoxY + 1 + (travel <= 0 || maxRows <= 0 ? 0 : (int) (emojiScrollRows / maxRows * travel));
         }
     }
 

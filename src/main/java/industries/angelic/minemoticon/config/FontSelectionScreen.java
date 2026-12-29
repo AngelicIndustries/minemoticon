@@ -75,7 +75,6 @@ public class FontSelectionScreen extends GuiScreen implements DropListener {
     private static final int MINI_BTN = 14;
     private static final int STATUS_DURATION_MS = 3500;
     private static final int SCROLL_STEP = 20;
-    private static final float SCROLL_LERP = 0.35F;
     private static final String[] SUPPORTED_EXTENSIONS = { "ttf", "otf" };
     private static final Semaphore PREVIEW_LOAD_SEMAPHORE = new Semaphore(1);
 
@@ -123,17 +122,13 @@ public class FontSelectionScreen extends GuiScreen implements DropListener {
 
     // Left column (available) layout
     private int leftX, leftY, leftW, leftH;
-    private int leftScrollbarX, leftMaxScroll, leftScroll;
-    private float leftScrollVisual;
-    private boolean draggingLeftScrollbar;
-    private int leftScrollbarDragOffset;
+    private int leftScrollbarX, leftMaxScroll;
+    private final ListScroll leftScroll = new ListScroll();
 
     // Right column (enabled) layout
     private int rightX, rightY, rightW, rightH;
-    private int rightScrollbarX, rightMaxScroll, rightScroll;
-    private float rightScrollVisual;
-    private boolean draggingRightScrollbar;
-    private int rightScrollbarDragOffset;
+    private int rightScrollbarX, rightMaxScroll;
+    private final ListScroll rightScroll = new ListScroll();
 
     private String statusText;
     private int statusColor = 0xFFB0B0B0;
@@ -192,12 +187,14 @@ public class FontSelectionScreen extends GuiScreen implements DropListener {
     @Override
     public void updateScreen() {
         super.updateScreen();
-        leftScrollVisual = lerpScroll(leftScrollVisual, leftScroll);
-        rightScrollVisual = lerpScroll(rightScrollVisual, rightScroll);
+        leftScroll.tick();
+        rightScroll.tick();
     }
 
     @Override
     public void drawScreen(int mouseX, int mouseY, float partialTicks) {
+        leftScroll.beginFrame(leftMaxScroll);
+        rightScroll.beginFrame(rightMaxScroll);
         drawDefaultBackground();
 
         drawCenteredString(fontRendererObj, "Fonts", width / 2, HEADER_Y, 0xFFFFFF);
@@ -216,12 +213,12 @@ public class FontSelectionScreen extends GuiScreen implements DropListener {
         drawColumnBg(rightX, rightY, rightW, rightH);
 
         // Render entries
-        renderColumn(availableEntries, leftX, leftY, leftW, leftH, Math.round(leftScrollVisual), mouseX, mouseY);
-        renderColumn(enabledEntries, rightX, rightY, rightW, rightH, Math.round(rightScrollVisual), mouseX, mouseY);
+        renderColumn(availableEntries, leftX, leftY, leftW, leftH, leftScroll.rendered(), mouseX, mouseY);
+        renderColumn(enabledEntries, rightX, rightY, rightW, rightH, rightScroll.rendered(), mouseX, mouseY);
 
         // Scrollbars
-        renderScrollbar(leftScrollbarX, leftY, leftH, leftMaxScroll, Math.round(leftScrollVisual), mouseX, mouseY);
-        renderScrollbar(rightScrollbarX, rightY, rightH, rightMaxScroll, Math.round(rightScrollVisual), mouseX, mouseY);
+        renderScrollbar(leftScrollbarX, leftY, leftH, leftMaxScroll, leftScroll.rendered(), mouseX, mouseY);
+        renderScrollbar(rightScrollbarX, rightY, rightH, rightMaxScroll, rightScroll.rendered(), mouseX, mouseY);
 
         renderDragDropOverlay();
         renderStatus();
@@ -261,11 +258,11 @@ public class FontSelectionScreen extends GuiScreen implements DropListener {
 
         // Check scrollbars
         if (isInsideScrollbar(leftScrollbarX, leftY, leftH, leftMaxScroll, mouseX, mouseY)) {
-            beginScrollbarDrag(true, mouseY);
+            leftScroll.grab(leftY, leftH, leftMaxScroll);
             return;
         }
         if (isInsideScrollbar(rightScrollbarX, rightY, rightH, rightMaxScroll, mouseX, mouseY)) {
-            beginScrollbarDrag(false, mouseY);
+            rightScroll.grab(rightY, rightH, rightMaxScroll);
             return;
         }
 
@@ -277,7 +274,7 @@ public class FontSelectionScreen extends GuiScreen implements DropListener {
                 leftY,
                 leftW,
                 leftH,
-                Math.round(leftScrollVisual),
+                leftScroll.rendered(),
                 mouseX,
                 mouseY);
             if (entry != null) {
@@ -301,7 +298,7 @@ public class FontSelectionScreen extends GuiScreen implements DropListener {
                 rightY,
                 rightW,
                 rightH,
-                Math.round(rightScrollVisual),
+                rightScroll.rendered(),
                 mouseX,
                 mouseY);
             if (entry != null) {
@@ -329,25 +326,10 @@ public class FontSelectionScreen extends GuiScreen implements DropListener {
     }
 
     @Override
-    protected void mouseClickMove(int mouseX, int mouseY, int clickedMouseButton, long timeSinceLastClick) {
-        if (clickedMouseButton == 0) {
-            if (draggingLeftScrollbar) {
-                updateScrollbarDrag(true, mouseY);
-                return;
-            }
-            if (draggingRightScrollbar) {
-                updateScrollbarDrag(false, mouseY);
-                return;
-            }
-        }
-        super.mouseClickMove(mouseX, mouseY, clickedMouseButton, timeSinceLastClick);
-    }
-
-    @Override
     protected void mouseMovedOrUp(int mouseX, int mouseY, int state) {
-        if (state != -1) {
-            draggingLeftScrollbar = false;
-            draggingRightScrollbar = false;
+        if (state == 0) {
+            leftScroll.release();
+            rightScroll.release();
         }
         super.mouseMovedOrUp(mouseX, mouseY, state);
     }
@@ -370,9 +352,9 @@ public class FontSelectionScreen extends GuiScreen implements DropListener {
         int mouseY = this.height - Mouse.getEventY() * this.height / this.mc.displayHeight - 1;
         int steps = delta > 0 ? 1 : -1;
         if (isInsideArea(mouseX, mouseY, leftX, leftY, leftW + SCROLLBAR_W + 4, leftH)) {
-            leftScroll = clamp(leftScroll - steps * SCROLL_STEP, 0, leftMaxScroll);
+            leftScroll.wheel(-steps * SCROLL_STEP, leftMaxScroll);
         } else if (isInsideArea(mouseX, mouseY, rightX, rightY, rightW + SCROLLBAR_W + 4, rightH)) {
-            rightScroll = clamp(rightScroll - steps * SCROLL_STEP, 0, rightMaxScroll);
+            rightScroll.wheel(-steps * SCROLL_STEP, rightMaxScroll);
         }
     }
 
@@ -494,8 +476,8 @@ public class FontSelectionScreen extends GuiScreen implements DropListener {
     private void refreshMetrics() {
         leftMaxScroll = Math.max(0, availableEntries.size() * (CARD_HEIGHT + CARD_GAP) - CARD_GAP - leftH);
         rightMaxScroll = Math.max(0, enabledEntries.size() * (CARD_HEIGHT + CARD_GAP) - CARD_GAP - rightH);
-        leftScroll = clamp(leftScroll, 0, leftMaxScroll);
-        rightScroll = clamp(rightScroll, 0, rightMaxScroll);
+        leftScroll.clampTo(leftMaxScroll);
+        rightScroll.clampTo(rightMaxScroll);
     }
 
     // --- Rendering ---
@@ -624,57 +606,6 @@ public class FontSelectionScreen extends GuiScreen implements DropListener {
             && mouseX <= sbX + SCROLLBAR_W + 2
             && mouseY >= colY
             && mouseY <= colY + colH;
-    }
-
-    private void beginScrollbarDrag(boolean left, int mouseY) {
-        if (left) {
-            draggingLeftScrollbar = true;
-            leftScrollbarDragOffset = computeScrollbarDragOffset(
-                leftY,
-                leftH,
-                leftMaxScroll,
-                Math.round(leftScrollVisual),
-                mouseY);
-        } else {
-            draggingRightScrollbar = true;
-            rightScrollbarDragOffset = computeScrollbarDragOffset(
-                rightY,
-                rightH,
-                rightMaxScroll,
-                Math.round(rightScrollVisual),
-                mouseY);
-        }
-    }
-
-    private void updateScrollbarDrag(boolean left, int mouseY) {
-        if (left) {
-            leftScroll = computeScrollFromDrag(leftY, leftH, leftMaxScroll, leftScrollbarDragOffset, mouseY);
-            leftScrollVisual = leftScroll;
-        } else {
-            rightScroll = computeScrollFromDrag(rightY, rightH, rightMaxScroll, rightScrollbarDragOffset, mouseY);
-            rightScrollVisual = rightScroll;
-        }
-    }
-
-    private int computeScrollbarDragOffset(int colY, int colH, int maxScroll, int scroll, int mouseY) {
-        float viewRatio = (float) colH / (float) (colH + maxScroll);
-        int thumbH = Math.max(12, (int) (colH * viewRatio));
-        int travel = colH - thumbH;
-        int thumbY = colY + (travel <= 0 ? 0 : (int) ((float) scroll / maxScroll * travel));
-        if (mouseY >= thumbY && mouseY <= thumbY + thumbH) {
-            return mouseY - thumbY;
-        }
-        return thumbH / 2;
-    }
-
-    private int computeScrollFromDrag(int colY, int colH, int maxScroll, int dragOffset, int mouseY) {
-        float viewRatio = (float) colH / (float) (colH + maxScroll);
-        int thumbH = Math.max(12, (int) (colH * viewRatio));
-        int travel = colH - thumbH;
-        if (travel <= 0 || maxScroll <= 0) return 0;
-        int thumbY = clamp(mouseY - dragOffset, colY, colY + travel);
-        float ratio = (float) (thumbY - colY) / (float) travel;
-        return clamp(Math.round(ratio * maxScroll), 0, maxScroll);
     }
 
     // --- Entry lookup ---
@@ -1071,11 +1002,6 @@ public class FontSelectionScreen extends GuiScreen implements DropListener {
         statusText = text;
         statusColor = color;
         statusUntilMs = System.currentTimeMillis() + STATUS_DURATION_MS;
-    }
-
-    private static float lerpScroll(float current, int target) {
-        if (Math.abs(current - target) < 0.5F) return target;
-        return current + (target - current) * SCROLL_LERP;
     }
 
     private static boolean isInsideArea(int mx, int my, int x, int y, int w, int h) {

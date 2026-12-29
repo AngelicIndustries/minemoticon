@@ -18,6 +18,7 @@ import industries.angelic.minemoticon.ClientEmojiHandler;
 import industries.angelic.minemoticon.EmojiConfig;
 import industries.angelic.minemoticon.api.Emoji;
 import industries.angelic.minemoticon.api.RenderableEmoji;
+import industries.angelic.minemoticon.compat.ScrollAxis;
 import industries.angelic.minemoticon.network.EmoteClientHandler;
 import industries.angelic.minemoticon.render.EmojiQuadBatch;
 import industries.angelic.minemoticon.render.EmojiRenderer;
@@ -53,7 +54,9 @@ public class EmojiPickerGui {
     private List<Object> filteredLines = new ArrayList<>();
 
     // Scroll state
-    private int scrollOffset;
+    private final ScrollAxis gridAxis = new ScrollAxis();
+    private final ScrollAxis sidebarAxis = new ScrollAxis();
+    private float scrollOffset;
     private float scrollSmooth;
 
     // Sidebar state
@@ -167,6 +170,8 @@ public class EmojiPickerGui {
             searchField.setFocused(false);
             searchField.setText("");
             filteredLines.clear();
+            gridAxis.stop();
+            sidebarAxis.stop();
             scrollOffset = 0;
             scrollSmooth = 0;
             draggingScrollbar = false;
@@ -204,7 +209,12 @@ public class EmojiPickerGui {
         hoveredEmoji = null;
         hoveredCategory = null;
 
-        scrollSmooth = ease(scrollSmooth, scrollOffset);
+        if (gridAxis.isMoving()) {
+            scrollSmooth = gridAxis.position(scrollSmooth, maxGridScroll());
+            scrollOffset = scrollSmooth;
+        } else {
+            scrollSmooth = ease(scrollSmooth, scrollOffset);
+        }
 
         if (draggingScrollbar) {
             if (!Mouse.isButtonDown(0)) {
@@ -222,15 +232,15 @@ public class EmojiPickerGui {
             if (activeIdx >= 0) {
                 sidebarHighlight = ease(sidebarHighlight, activeIdx);
                 if (!sidebarManual) {
-                    int sidebarCapacity = gridH / CELL;
-                    sidebarScrollTarget = activeIdx - sidebarCapacity / 2.0f + 0.5f;
-                    sidebarScrollTarget = clamp(
-                        sidebarScrollTarget,
-                        0,
-                        Math.max(0, ClientEmojiHandler.CATEGORIES.size() - sidebarCapacity));
+                    sidebarScrollTarget = clamp(activeIdx - (gridH / CELL) / 2.0f + 0.5f, 0, maxSidebarScroll());
                 }
             }
-            sidebarScroll = ease(sidebarScroll, sidebarScrollTarget);
+            if (sidebarAxis.isMoving()) {
+                sidebarScroll = sidebarAxis.position(sidebarScroll, maxSidebarScroll());
+                sidebarScrollTarget = sidebarScroll;
+            } else {
+                sidebarScroll = ease(sidebarScroll, sidebarScrollTarget);
+            }
         }
 
         Gui.drawRect(panelX, panelY, panelX + panelW, panelY + panelH, 0xD0000000);
@@ -570,6 +580,7 @@ public class EmojiPickerGui {
         if (mouseX >= scrollbarX - 2 && mouseX < scrollbarX + SCROLLBAR_W + 2
             && mouseY >= gridY
             && mouseY < gridY + gridH) {
+            gridAxis.stop();
             draggingScrollbar = true;
             updateScrollFromMouseY(mouseY);
             return null;
@@ -583,10 +594,12 @@ public class EmojiPickerGui {
             && mouseY >= sidebarY
             && mouseY < sidebarY + gridH) {
             var categories = ClientEmojiHandler.CATEGORIES;
-            int idx = (int) ((mouseY - sidebarY) / CELL + sidebarScroll);
+            int idx = (int) ((mouseY - sidebarY + 1) / (float) CELL + sidebarScroll);
             if (idx >= 0 && idx < categories.size()) {
                 var lineIdx = ClientEmojiHandler.CATEGORY_LINE_INDEX.get(categories.get(idx));
                 if (lineIdx != null) {
+                    gridAxis.stop();
+                    sidebarAxis.stop();
                     scrollOffset = lineIdx;
                     clampScroll();
                 }
@@ -661,6 +674,8 @@ public class EmojiPickerGui {
         }
         if (handled) {
             updateFilter();
+            gridAxis.stop();
+            sidebarAxis.stop();
             scrollOffset = 0;
             scrollSmooth = 0;
             selectedLine = -1;
@@ -680,18 +695,18 @@ public class EmojiPickerGui {
             && searchField.getText()
                 .isEmpty()) {
             sidebarManual = true;
-            sidebarScrollTarget -= delta;
-            int sidebarCapacity = gridH / CELL;
-            sidebarScrollTarget = clamp(
-                sidebarScrollTarget,
-                0,
-                Math.max(0, ClientEmojiHandler.CATEGORIES.size() - sidebarCapacity));
+            if (!sidebarAxis.wheel(sidebarScroll, -delta, maxSidebarScroll())) {
+                sidebarScrollTarget = clamp(sidebarScrollTarget - delta, 0, maxSidebarScroll());
+            }
             return true;
         }
 
         sidebarManual = false;
-        scrollOffset -= delta;
-        clampScroll();
+        sidebarAxis.stop();
+        if (!draggingScrollbar && !gridAxis.wheel(scrollSmooth, -delta, maxGridScroll())) {
+            scrollOffset -= delta;
+            clampScroll();
+        }
         return true;
     }
 
@@ -764,9 +779,10 @@ public class EmojiPickerGui {
     }
 
     private void ensureSelectionVisible() {
+        gridAxis.stop();
         if (selectedLine < scrollOffset) {
             scrollOffset = selectedLine;
-        } else if (selectedLine >= scrollOffset + ROWS) {
+        } else if (selectedLine + 1 > scrollOffset + ROWS) {
             scrollOffset = selectedLine - ROWS + 1;
         }
         clampScroll();
@@ -777,15 +793,19 @@ public class EmojiPickerGui {
     private void updateScrollFromMouseY(int mouseY) {
         float ratio = (float) (mouseY - gridY) / gridH;
         ratio = clamp(ratio, 0, 1);
-        var allLines = getCurrentLines();
-        int maxScroll = Math.max(0, allLines.size() - ROWS);
-        scrollOffset = (int) (ratio * maxScroll);
+        scrollOffset = (int) (ratio * maxGridScroll());
+    }
+
+    private int maxGridScroll() {
+        return Math.max(0, getCurrentLines().size() - ROWS);
+    }
+
+    private int maxSidebarScroll() {
+        return Math.max(0, ClientEmojiHandler.CATEGORIES.size() - gridH / CELL);
     }
 
     private void clampScroll() {
-        var allLines = getCurrentLines();
-        int maxScroll = Math.max(0, allLines.size() - ROWS);
-        scrollOffset = Math.max(0, Math.min(scrollOffset, maxScroll));
+        scrollOffset = clamp(scrollOffset, 0, maxGridScroll());
     }
 
     private void updateFilter() {
