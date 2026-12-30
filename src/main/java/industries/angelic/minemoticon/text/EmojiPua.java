@@ -35,6 +35,63 @@ public final class EmojiPua {
         return isPuaToken(token) ? token : null;
     }
 
+    // Two tokens that touch leave the last char of one and the first of the next looking like a token
+    // too. Drawing reads a run of them from its start, so anything that lands mid-run has to as well.
+    // Returns the start of the token that covers the char at index, or -1.
+    public static int tokenStartCovering(String text, int index) {
+        if (text == null || index < 0 || index >= text.length() || !isPua(text.charAt(index))) {
+            return -1;
+        }
+        int pos = index;
+        while (pos > 0 && isPua(text.charAt(pos - 1))) {
+            pos--;
+        }
+        while (pos <= index) {
+            if (tokenAt(text, pos) == null) {
+                pos++;
+                continue;
+            }
+            if (index < pos + TOKEN_LENGTH) {
+                return pos;
+            }
+            pos += TOKEN_LENGTH;
+        }
+        return -1;
+    }
+
+    // Swaps every occurrence of the token, or drops it when the replacement would make text too long
+    public static String replaceToken(String text, String token, String replacement, int maxLength) {
+        StringBuilder replaced = new StringBuilder(text.length());
+        for (int i = 0; i < text.length();) {
+            String found = tokenAt(text, i);
+            if (found == null) {
+                replaced.append(text.charAt(i++));
+                continue;
+            }
+            replaced.append(found.equals(token) ? replacement : found);
+            i += TOKEN_LENGTH;
+        }
+        return replaced.length() > maxLength && !replacement.isEmpty() ? replaceToken(text, token, "", maxLength)
+            : replaced.toString();
+    }
+
+    // Longest start of text that fits in length chars without cutting a token or surrogate pair
+    public static int safeCut(String text, int length) {
+        if (length <= 0) {
+            return 0;
+        }
+        if (length >= text.length()) {
+            return text.length();
+        }
+        int start = tokenStartCovering(text, length);
+        if (start >= 0 && start < length) {
+            return start;
+        }
+        return Character.isLowSurrogate(text.charAt(length)) && Character.isHighSurrogate(text.charAt(length - 1))
+            ? length - 1
+            : length;
+    }
+
     public static String fromTokenIndex(int index) {
         if (index < 0 || index >= TOKEN_COUNT) {
             throw new IllegalArgumentException("PUA token index out of range: " + index);

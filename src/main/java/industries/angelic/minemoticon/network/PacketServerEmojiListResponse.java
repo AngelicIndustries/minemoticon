@@ -28,7 +28,8 @@ public class PacketServerEmojiListResponse implements IMessage {
         this.usedCount = usedCount;
         this.quotaCount = quotaCount;
         this.statusMessage = statusMessage != null ? statusMessage : "";
-        this.entries = entries != null ? new ArrayList<>(entries) : new ArrayList<>();
+        this.entries = new ArrayList<>(
+            entries.subList(0, Math.min(entries.size(), EmoteTransferLimits.MAX_SERVER_EMOJI_LIST_ENTRIES)));
     }
 
     @Override

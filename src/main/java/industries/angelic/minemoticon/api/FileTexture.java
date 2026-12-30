@@ -41,7 +41,7 @@ public class FileTexture extends AbstractTexture implements EmojiTexture {
         DownloadedTexture.submitToPool(() -> {
             try {
                 pendingImage.set(EmojiImageLoader.read(imageFile));
-            } catch (Exception e) {
+            } catch (Exception | OutOfMemoryError e) {
                 failed = true;
                 Minemoticon.LOG.error("Failed to read pack emoji from {}", imageFile.getName(), e);
             }
@@ -55,6 +55,7 @@ public class FileTexture extends AbstractTexture implements EmojiTexture {
         if (newImageData != null) {
             BufferedImage atlasImage = newImageData.getAtlasImage();
             EmojiTextureUtil.uploadFilteredTexture(id, atlasImage);
+            newImageData.releaseAtlasImage();
             imageData = newImageData;
             uploaded = true;
         }

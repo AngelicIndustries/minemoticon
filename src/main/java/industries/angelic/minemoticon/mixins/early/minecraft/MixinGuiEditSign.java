@@ -4,6 +4,7 @@ import net.minecraft.client.gui.GuiScreen;
 import net.minecraft.client.gui.inventory.GuiEditSign;
 import net.minecraft.tileentity.TileEntitySign;
 
+import org.lwjgl.input.Keyboard;
 import org.lwjgl.input.Mouse;
 import org.lwjgl.opengl.GL11;
 import org.spongepowered.asm.mixin.Mixin;
@@ -15,11 +16,13 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 import industries.angelic.minemoticon.gui.EmojiPickerGui;
 import industries.angelic.minemoticon.gui.EmojiSuggestionHelper;
+import industries.angelic.minemoticon.gui.EmojiTextScreen;
 import industries.angelic.minemoticon.network.EmoteClientHandler;
+import industries.angelic.minemoticon.render.EmojiRenderer;
 import industries.angelic.minemoticon.text.EmojiPua;
 
 @Mixin(GuiEditSign.class)
-public class MixinGuiEditSign extends GuiScreen {
+public class MixinGuiEditSign extends GuiScreen implements EmojiTextScreen {
 
     @Unique
     private static final int SIGN_TEXT_WIDTH = 90;
@@ -128,6 +131,17 @@ public class MixinGuiEditSign extends GuiScreen {
             ci.cancel();
             return;
         }
+
+        // Vanilla backspace drops one char, which leaves half of an emoji
+        if (keyCode == Keyboard.KEY_BACK && minemoticon$hasEditableLine()) {
+            String line = tileSign.signText[editLine];
+            if (line.isEmpty()) return;
+            int start = EmojiRenderer.lastUnitStart(line);
+            if (start < line.length() - 1) {
+                tileSign.signText[editLine] = line.substring(0, start);
+                ci.cancel();
+            }
+        }
     }
 
     @Inject(method = "keyTyped", at = @At("TAIL"))
@@ -141,6 +155,14 @@ public class MixinGuiEditSign extends GuiScreen {
             .substituteCompletedAlias(line, line.length());
         if (replacement != null) {
             tileSign.signText[editLine] = replacement.text;
+        }
+    }
+
+    @Override
+    public void minemoticon$replaceEmoji(String pua, String replacement) {
+        if (tileSign == null || tileSign.signText == null) return;
+        for (int i = 0; i < tileSign.signText.length; i++) {
+            tileSign.signText[i] = EmojiPua.replaceToken(tileSign.signText[i], pua, replacement, 15);
         }
     }
 

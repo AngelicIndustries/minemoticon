@@ -61,7 +61,8 @@ public class CommandSendOneOff extends CommandBase {
                 .sendChatMsg(
                     new ChatComponentTranslation(
                         "chat.type.announcement",
-                        new Object[] { sender.getCommandSenderName(), new ChatComponentText(":" + alias + ":") }));
+                        new Object[] { sender.getCommandSenderName(),
+                            new ChatComponentText(EmoteServerHandler.getInsertText(alias)) }));
             sender.addChatMessage(
                 new ChatComponentText("Broadcast one-off :" + alias + ": from " + imageFile.getAbsolutePath()));
         } catch (IOException e) {

@@ -16,11 +16,12 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import cpw.mods.fml.common.Loader;
 import industries.angelic.minemoticon.gui.EmojiPickerGui;
 import industries.angelic.minemoticon.gui.EmojiSuggestionHelper;
+import industries.angelic.minemoticon.gui.EmojiTextScreen;
 import industries.angelic.minemoticon.network.EmoteClientHandler;
 import industries.angelic.minemoticon.text.EmojiPua;
 
 @Mixin(GuiRepair.class)
-public abstract class MixinGuiRepair extends GuiContainer {
+public abstract class MixinGuiRepair extends GuiContainer implements EmojiTextScreen {
 
     @Unique
     private static final int PICKER_BUTTON_SIZE = 12;
@@ -143,6 +144,19 @@ public abstract class MixinGuiRepair extends GuiContainer {
             }
             ci.cancel();
         }
+    }
+
+    @Override
+    public void minemoticon$replaceEmoji(String pua, String replacement) {
+        String text = field_147091_w.getText();
+        String replaced = EmojiPua.replaceToken(text, pua, replacement, field_147091_w.getMaxStringLength());
+        if (replaced.equals(text)) return;
+        int cursor = EmojiPua
+            .replaceToken(text.substring(0, field_147091_w.getCursorPosition()), pua, replacement, Integer.MAX_VALUE)
+            .length();
+        field_147091_w.setText(replaced);
+        field_147091_w.setCursorPosition(cursor);
+        func_147090_g();
     }
 
     @Unique

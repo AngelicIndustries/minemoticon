@@ -32,7 +32,7 @@ public class CommandClearEmojis extends CommandBase {
         }
 
         String player = args[0];
-        int removed = EmoteServerHandler.clearStoredEmojiForPlayer(player);
+        int removed = EmoteServerHandler.clearStoredEmojisNamed(player);
         sender.addChatMessage(new ChatComponentText("Cleared " + removed + " stored custom emojis for " + player));
     }
 }

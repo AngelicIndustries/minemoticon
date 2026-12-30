@@ -28,6 +28,10 @@ final class EmoteTransferLimits {
         return totalChunks > 0 && totalChunks <= MAX_CHUNKS && chunkIndex >= 0 && chunkIndex < totalChunks;
     }
 
+    static int chunksFor(int bytes) {
+        return Math.min(MAX_CHUNKS, bytes / CHUNK_SIZE_BYTES + (bytes % CHUNK_SIZE_BYTES > 0 ? 1 : 0));
+    }
+
     static byte[] readChunk(ByteBuf buf) {
         int len = buf.readInt();
         if (len < 0 || len > CHUNK_SIZE_BYTES || len > buf.readableBytes()) {

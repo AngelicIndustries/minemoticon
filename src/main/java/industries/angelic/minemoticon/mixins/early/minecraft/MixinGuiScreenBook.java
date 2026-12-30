@@ -19,6 +19,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 import industries.angelic.minemoticon.gui.EmojiPickerGui;
 import industries.angelic.minemoticon.gui.EmojiSuggestionHelper;
+import industries.angelic.minemoticon.gui.EmojiTextScreen;
 import industries.angelic.minemoticon.network.EmoteClientHandler;
 import industries.angelic.minemoticon.render.EmojiRenderer;
 import industries.angelic.minemoticon.text.EmojiPua;
@@ -26,7 +27,7 @@ import industries.angelic.minemoticon.text.EmojiPua;
 // Book and quill: the emoji picker, autocomplete and :alias: substitution for the page and the title
 // being signed. Vanilla edits both by appending at the end, there's no cursor.
 @Mixin(GuiScreenBook.class)
-public abstract class MixinGuiScreenBook extends GuiScreen {
+public abstract class MixinGuiScreenBook extends GuiScreen implements EmojiTextScreen {
 
     @Unique
     private static final int BOOK_TOP = 2;
@@ -68,10 +69,6 @@ public abstract class MixinGuiScreenBook extends GuiScreen {
 
     @Unique
     private static final int POPUP_MARGIN = 4;
-
-    // Longest text one emoji can be drawn from, :pack/name: aliases included
-    @Unique
-    private static final int MAX_EMOJI_TEXT_LENGTH = 64;
 
     @Unique
     private static final String LWJGL3IFY_KEYBOARD_LISTENER = "me.eigenraven.lwjgl3ify.api.InputEvents$KeyboardListener";
@@ -253,7 +250,7 @@ public abstract class MixinGuiScreenBook extends GuiScreen {
         if (keyCode == 14) {
             String text = field_146480_s ? bookTitle : func_146456_p();
             if (text.isEmpty()) return;
-            int start = minemoticon$lastUnitStart(text);
+            int start = EmojiRenderer.lastUnitStart(text);
             if (start < text.length() - 1) {
                 minemoticon$setActiveText(text.substring(0, start));
                 ci.cancel();
@@ -337,17 +334,15 @@ public abstract class MixinGuiScreenBook extends GuiScreen {
         }
     }
 
-    // Start of the emoji or character that ends text
-    @Unique
-    private static int minemoticon$lastUnitStart(String text) {
-        int end = text.length();
-        for (int start = Math.max(0, end - MAX_EMOJI_TEXT_LENGTH); start < end; start++) {
-            EmojiRenderer.EmojiMatch emoji = EmojiRenderer.matchAt(text, start);
-            if (emoji != null && start + emoji.getLength() == end) {
-                return start;
-            }
+    @Override
+    public void minemoticon$replaceEmoji(String pua, String replacement) {
+        if (minemoticon$picker == null) return;
+        bookTitle = EmojiPua.replaceToken(bookTitle, pua, replacement, MAX_TITLE_LENGTH);
+        String page = func_146456_p();
+        String replaced = EmojiPua.replaceToken(page, pua, replacement, MAX_PAGE_LENGTH);
+        if (!replaced.equals(page)) {
+            func_146457_a(replaced);
         }
-        return end - Character.charCount(text.codePointBefore(end));
     }
 
     @Unique

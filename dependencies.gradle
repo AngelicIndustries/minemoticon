@@ -73,4 +73,6 @@ dependencies {
 
     implementation("industries.angelic.angellib:AngelLib:1.0.4:dev")
     devOnlyNonPublishable("com.github.GTNewHorizons:ModularUI2:2.4.9-1.7.10:dev")
+
+    testImplementation("junit:junit:4.13.2")
 }

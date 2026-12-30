@@ -43,7 +43,7 @@ public class PacketEmoteUploadRequest implements IMessage {
 
         @Override
         public IMessage onMessage(PacketEmoteUploadRequest message, MessageContext ctx) {
-            EmoteClientHandler.onUploadRequest(message.name, message.namespace, message.checksum, message.pua);
+            EmoteClientHandler.onUploadRequest(message.pua);
             return null;
         }
     }

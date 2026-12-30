@@ -384,6 +384,7 @@ public class EmojiRenderer {
         char escapedChar = text.charAt(escapedIndex);
         String escapedPuaToken = EmojiPua.tokenAt(text, escapedIndex);
         if (escapedPuaToken != null) {
+            EmoteClientHandler.onPuaObserved(escapedPuaToken);
             Emoji emoji = ClientEmojiHandler.EMOJI_PUA_LOOKUP.get(escapedPuaToken);
             if (emoji instanceof RenderableEmoji renderableEmoji) {
                 return new EscapeMatch(getEscapedLiteralText(renderableEmoji), escapedIndex + EmojiPua.TOKEN_LENGTH);
@@ -423,6 +424,25 @@ public class EmojiRenderer {
             return minemoticonEmoji.getShorterString();
         }
         return "emoji";
+    }
+
+    // Longest text one emoji can be drawn from, :pack/name: aliases included
+    private static final int MAX_EMOJI_TEXT_LENGTH = 64;
+
+    // Start of the emoji or character that ends text, which can't be empty
+    public static int lastUnitStart(String text) {
+        int end = text.length();
+        int token = EmojiPua.tokenStartCovering(text, end - 1);
+        if (token >= 0) {
+            return token;
+        }
+        for (int start = Math.max(0, end - MAX_EMOJI_TEXT_LENGTH); start < end; start++) {
+            EmojiMatch emoji = EmojiPua.isPua(text.charAt(start)) ? null : matchAt(text, start);
+            if (emoji != null && start + emoji.getLength() == end) {
+                return start;
+            }
+        }
+        return end - Character.charCount(text.codePointBefore(end));
     }
 
     public static void invalidateParseCache() {

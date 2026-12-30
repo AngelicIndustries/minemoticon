@@ -11,7 +11,7 @@ public final class EmojiImageData {
     private static final int MIN_DELAY_MS = 20;
     private static final int MAX_DELAY_MS = 60_000;
 
-    private final BufferedImage atlasImage;
+    private BufferedImage atlasImage;
     private final int frameWidth;
     private final int frameHeight;
     private final int frameCount;
@@ -76,6 +76,11 @@ public final class EmojiImageData {
 
     public BufferedImage getAtlasImage() {
         return atlasImage;
+    }
+
+    // Only the frame layout is needed once the atlas is on the GPU
+    public void releaseAtlasImage() {
+        atlasImage = null;
     }
 
     public int getFrameWidth() {

@@ -20,7 +20,10 @@ public final class EmojiImageLoader {
 
     public static final String STATIC_FILE_EXTENSION = ".png";
 
-    private static final int MAX_ATLAS_SIDE = 4096;
+    static final int MAX_ATLAS_SIDE = 4096;
+    // All frames of an animation sent between players, 256 frames at 128x128. Every client that sees it
+    // holds this many pixels however small the file is.
+    private static final int MAX_TRANSFER_ANIMATION_PIXELS = 2048 * 2048;
 
     private EmojiImageLoader() {}
 
@@ -73,6 +76,7 @@ public final class EmojiImageLoader {
             EmojiImageData imageData = EmojiAnimationCodec.decode(rawBytes);
             validateDimensions(imageData, enforceMaxDimension, maxDimension);
             validateAtlasSize(imageData);
+            validateAnimationPixels(imageData, enforceMaxDimension);
             return new SanitizedEmojiData(rawBytes, EmojiAnimationCodec.FILE_EXTENSION);
         }
 
@@ -80,6 +84,7 @@ public final class EmojiImageLoader {
             EmojiImageData imageData = readGif(rawBytes);
             validateDimensions(imageData, enforceMaxDimension, maxDimension);
             validateAtlasSize(imageData);
+            validateAnimationPixels(imageData, enforceMaxDimension);
 
             if (imageData.isAnimated()) {
                 return new SanitizedEmojiData(
@@ -94,6 +99,7 @@ public final class EmojiImageLoader {
             EmojiImageData imageData = readAnimatedWebp(rawBytes);
             validateDimensions(imageData, enforceMaxDimension, maxDimension);
             validateAtlasSize(imageData);
+            validateAnimationPixels(imageData, enforceMaxDimension);
 
             if (imageData.isAnimated()) {
                 return new SanitizedEmojiData(
@@ -112,6 +118,43 @@ public final class EmojiImageLoader {
         EmojiImageData imageData = EmojiImageData.fromStatic(image);
         validateDimensions(imageData, enforceMaxDimension, maxDimension);
         return new SanitizedEmojiData(encodeCleanPng(imageData.getAtlasImage()), STATIC_FILE_EXTENSION);
+    }
+
+    // Checks a payload another client made with sanitizeForTransfer. It's kept byte for byte: PNG encoders
+    // differ between Java builds, so encoding it again would change its checksum.
+    public static void validateTransfer(byte[] payload, int maxDimension) throws IOException {
+        EmojiImageData imageData;
+        if (EmojiAnimationCodec.isEncoded(payload)) {
+            imageData = EmojiAnimationCodec.decode(payload);
+            if (!imageData.isAnimated()) {
+                throw new IOException("Animated emoji has only one frame");
+            }
+        } else {
+            PngHeader header = PngHeader.read(payload);
+            if (header.width > maxDimension || header.height > maxDimension) {
+                throw new IOException(
+                    "Emoji dimensions " + header.width + "x" + header.height + " exceed max " + maxDimension);
+            }
+            PngHeader.requireClean(payload);
+            BufferedImage image = ImageIO.read(new ByteArrayInputStream(payload));
+            if (image == null) {
+                throw new IOException("Unsupported emoji image format");
+            }
+            imageData = EmojiImageData.fromStatic(image);
+        }
+        validateDimensions(imageData, true, maxDimension);
+        validateAnimationPixels(imageData, true);
+    }
+
+    // Whether a downloaded payload is a format and size this client will load
+    public static void validateDownload(byte[] payload) throws IOException {
+        if (EmojiAnimationCodec.isEncoded(payload)) {
+            return; // decode() checks before unpacking
+        }
+        PngHeader header = PngHeader.read(payload);
+        if (header.width > MAX_ATLAS_SIDE || header.height > MAX_ATLAS_SIDE) {
+            throw new IOException("Emoji dimensions " + header.width + "x" + header.height + " are too large");
+        }
     }
 
     public static File findCachedFile(File directory, String checksum) {
@@ -237,6 +280,24 @@ public final class EmojiImageLoader {
             || imageData.getAtlasImage()
                 .getHeight() > MAX_ATLAS_SIDE) {
             throw new IOException("Animated emoji atlas exceeds " + MAX_ATLAS_SIDE + "px");
+        }
+    }
+
+    private static void validateAnimationPixels(EmojiImageData imageData, boolean enforce) throws IOException {
+        if (!enforce || !imageData.isAnimated()) {
+            return;
+        }
+        long pixels = (long) imageData.getAtlasImage()
+            .getWidth() * imageData.getAtlasImage()
+                .getHeight();
+        if (pixels > MAX_TRANSFER_ANIMATION_PIXELS) {
+            throw new IOException(
+                "Animation is too large (" + imageData.getFrameCount()
+                    + " frames of "
+                    + imageData.getFrameWidth()
+                    + "x"
+                    + imageData.getFrameHeight()
+                    + ")");
         }
     }
 

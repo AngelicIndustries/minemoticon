@@ -2,6 +2,7 @@ package industries.angelic.minemoticon.mixins.early.minecraft;
 
 import net.minecraft.client.gui.FontRenderer;
 import net.minecraft.client.gui.GuiTextField;
+import net.minecraft.util.ChatAllowedCharacters;
 
 import org.lwjgl.input.Keyboard;
 import org.spongepowered.asm.mixin.Mixin;
@@ -175,6 +176,14 @@ public abstract class MixinGuiTextField {
             }
         }
         return runStart;
+    }
+
+    // Vanilla cuts what doesn't fit, which can leave half an emoji
+    @ModifyVariable(method = "writeText", at = @At("HEAD"), argsOnly = true)
+    private String minemoticon$fitWholeEmojis(String inserted) {
+        String allowed = ChatAllowedCharacters.filerAllowedCharacters(inserted);
+        int room = maxStringLength - text.length() + selectionEnd - Math.min(cursorPosition, selectionEnd);
+        return room < allowed.length() ? allowed.substring(0, EmojiPua.safeCut(allowed, room)) : inserted;
     }
 
     @Inject(method = "writeText", at = @At("TAIL"))
@@ -367,11 +376,9 @@ public abstract class MixinGuiTextField {
     private int findEmojiStart(String text, int pos) {
         if (pos <= 0 || pos > text.length()) return -1;
 
-        if (pos >= EmojiPua.TOKEN_LENGTH) {
-            String puaToken = EmojiPua.tokenAt(text, pos - EmojiPua.TOKEN_LENGTH);
-            if (puaToken != null) {
-                return pos - EmojiPua.TOKEN_LENGTH;
-            }
+        int puaStart = EmojiPua.tokenStartCovering(text, pos - 1);
+        if (puaStart >= 0) {
+            return puaStart;
         }
 
         // Prefer the longest emoji ending at pos so we do not stop on trailing components
@@ -411,9 +418,9 @@ public abstract class MixinGuiTextField {
     private int findEmojiEnd(String text, int pos) {
         if (pos < 0 || pos >= text.length()) return pos;
 
-        String puaToken = EmojiPua.tokenAt(text, pos);
-        if (puaToken != null) {
-            return pos + EmojiPua.TOKEN_LENGTH;
+        int puaStart = EmojiPua.tokenStartCovering(text, pos);
+        if (puaStart >= 0) {
+            return puaStart + EmojiPua.TOKEN_LENGTH;
         }
 
         var keys = ClientEmojiHandler.UNICODE_KEYS_BY_CHAR.get(text.charAt(pos));
@@ -462,17 +469,9 @@ public abstract class MixinGuiTextField {
     private int[] findContainingEmojiBounds(String text, int pos) {
         if (pos <= 0 || pos >= text.length()) return null;
 
-        int puaStart = pos - 1;
+        int puaStart = EmojiPua.tokenStartCovering(text, pos);
         if (puaStart >= 0) {
-            String leftToken = EmojiPua.tokenAt(text, puaStart);
-            if (leftToken != null && pos > puaStart && pos < puaStart + EmojiPua.TOKEN_LENGTH) {
-                return new int[] { puaStart, puaStart + EmojiPua.TOKEN_LENGTH };
-            }
-        }
-
-        String currentToken = EmojiPua.tokenAt(text, pos);
-        if (currentToken != null) {
-            return new int[] { pos, pos + EmojiPua.TOKEN_LENGTH };
+            return puaStart < pos ? new int[] { puaStart, puaStart + EmojiPua.TOKEN_LENGTH } : null;
         }
 
         int scanStart = Math.max(0, pos - MINEMOTICON$MAX_EMOJI_SEQUENCE_LENGTH);

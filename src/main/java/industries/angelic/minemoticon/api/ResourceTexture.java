@@ -66,6 +66,7 @@ public class ResourceTexture extends AbstractTexture implements EmojiTexture {
         if (newImageData != null) {
             BufferedImage atlasImage = newImageData.getAtlasImage();
             EmojiTextureUtil.uploadFilteredTexture(id, atlasImage);
+            newImageData.releaseAtlasImage();
             imageData = newImageData;
             uploaded = true;
         }

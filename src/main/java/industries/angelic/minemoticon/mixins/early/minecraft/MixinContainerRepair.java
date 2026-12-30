@@ -1,6 +1,7 @@
 package industries.angelic.minemoticon.mixins.early.minecraft;
 
 import net.minecraft.entity.player.EntityPlayer;
+import net.minecraft.entity.player.EntityPlayerMP;
 import net.minecraft.inventory.ContainerRepair;
 
 import org.spongepowered.asm.mixin.Final;
@@ -20,9 +21,7 @@ public abstract class MixinContainerRepair {
 
     @ModifyVariable(method = "updateItemName", at = @At("HEAD"), argsOnly = true, ordinal = 0)
     private String minemoticon$canonicalizeItemName(String name) {
-        if (thePlayer == null || thePlayer.worldObj == null || thePlayer.worldObj.isRemote) {
-            return name;
-        }
-        return EmoteServerHandler.canonicalizePlayerText(thePlayer.getCommandSenderName(), name);
+        return thePlayer instanceof EntityPlayerMP player ? EmoteServerHandler.canonicalizePlayerText(player, name)
+            : name;
     }
 }

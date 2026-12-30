@@ -3,8 +3,10 @@ package industries.angelic.minemoticon.network;
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
@@ -12,6 +14,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Predicate;
 
 import net.minecraft.client.Minecraft;
 import net.minecraft.util.ChatComponentText;
@@ -24,6 +27,7 @@ import industries.angelic.minemoticon.ServerCapabilities;
 import industries.angelic.minemoticon.api.Emoji;
 import industries.angelic.minemoticon.api.EmojiFromPack;
 import industries.angelic.minemoticon.api.EmojiFromRemote;
+import industries.angelic.minemoticon.gui.EmojiTextScreen;
 import industries.angelic.minemoticon.image.EmojiImageLoader;
 import industries.angelic.minemoticon.render.EmojiRenderer;
 import industries.angelic.minemoticon.text.EmojiPua;
@@ -46,21 +50,31 @@ public class EmoteClientHandler {
     }
 
     private static final int MAX_ACTIVE_DOWNLOADS = 2;
+    // Since the last chunk
     private static final long DOWNLOAD_TIMEOUT_MS = 15000L;
+    private static final int MAX_DOWNLOAD_ATTEMPTS = 5;
+    private static final long DOWNLOAD_RETRY_DELAY_MS = 2000L;
+    // Longer than the server waits for an upload, so it's ready for a new one by then
+    private static final long REGISTER_TIMEOUT_MS = 45000L;
+    private static final int MAX_REGISTER_ATTEMPTS = 3;
+    // How long an emoji the server turned down is typed as text before asking again
+    private static final long REJECT_COOLDOWN_MS = 60000L;
+    private static final int MAX_WIRE_NAME_LENGTH = 32;
     private static final int MAX_TRANSFER_CACHE_ENTRIES = 16;
     private static final long MAX_TRANSFER_CACHE_BYTES = 8L * 1024 * 1024;
 
     private static class PendingDownload {
 
         final String checksum;
-        final int totalChunks;
-        final byte[][] chunks;
+        byte[][] chunks;
         int received;
+        boolean active;
+        long lastProgressMs;
+        int failedAttempts;
+        long retryAtMs;
 
-        PendingDownload(String checksum, int totalChunks) {
+        PendingDownload(String checksum) {
             this.checksum = checksum;
-            this.totalChunks = totalChunks;
-            this.chunks = new byte[totalChunks][];
         }
     }
 
@@ -86,19 +100,23 @@ public class EmoteClientHandler {
         }
     }
 
+    // A pack emoji the server hasn't confirmed yet. Keeps the image: the file can change or go away
+    // before the server asks for it.
     private static class PendingLocalPua {
 
         final String pua;
         final String name;
         final String namespace;
-        final String checksum;
+        final CachedTransferPayload payload;
         final EmojiFromPack pack;
+        int attempts;
+        long requestedAtMs;
 
-        PendingLocalPua(String pua, String name, String namespace, String checksum, EmojiFromPack pack) {
-            this.pua = pua != null ? pua : "";
-            this.name = name;
-            this.namespace = namespace != null ? namespace : "";
-            this.checksum = checksum;
+        PendingLocalPua(String pua, CachedTransferPayload payload, EmojiFromPack pack) {
+            this.pua = pua;
+            this.name = wireName(pack.name);
+            this.namespace = wireName(pack.getPackFolder());
+            this.payload = payload;
             this.pack = pack;
         }
     }
@@ -120,19 +138,15 @@ public class EmoteClientHandler {
         }
     }
 
-    private static final Map<String, PendingDownload> pendingDownloads = new HashMap<>();
+    private static final Map<String, PendingDownload> downloads = new LinkedHashMap<>();
     private static final Map<String, List<PendingAlias>> pendingAliases = new HashMap<>();
     private static final Map<String, String> oneOffTooltipByPua = new HashMap<>();
-    private static final Set<String> requestedDownloads = new HashSet<>();
-    private static final ArrayDeque<String> queuedDownloads = new ArrayDeque<>();
-    private static final Map<String, Long> activeDownloads = new HashMap<>();
 
     private static final Map<String, PendingLocalPua> pendingLocalPuas = new HashMap<>();
+    // Our own emojis, pending ones included
     private static final Map<String, String> sessionPuasByChecksum = new HashMap<>();
-    private static final Map<String, String> sessionPuasByPackKey = new HashMap<>();
+    private static final Map<String, Long> rejectedUntilByChecksum = new HashMap<>();
     private static final ArrayDeque<String> availablePuas = new ArrayDeque<>();
-    private static final Set<String> leasedPuas = new HashSet<>();
-    private static final Set<String> requestedPuaRegistrations = new HashSet<>();
     private static final Set<String> requestedPuaResolves = new HashSet<>();
     private static final Set<String> missingPuas = new HashSet<>();
     private static final LinkedHashMap<String, CachedTransferPayload> transferPayloadCache = new LinkedHashMap<String, CachedTransferPayload>(
@@ -201,43 +215,43 @@ public class EmoteClientHandler {
         return new TextReplacement(replaced, Math.max(0, Math.min(newCursor, replaced.length())));
     }
 
-    public static void onUploadRequest(String name, String namespace, String checksum, String pua) {
-        PendingLocalPua pendingLocal = EmojiPua.isPuaToken(pua) ? pendingLocalPuas.get(pua) : null;
-        EmojiFromPack pack = pendingLocal != null ? pendingLocal.pack : findPackEmoji(name, namespace);
-        if (pack == null) {
-            Minemoticon.debug("Upload requested for unknown pack emoji: {} ({})", name, namespace);
+    public static void onUploadRequest(String pua) {
+        PendingLocalPua pending = pendingLocalPuas.get(pua);
+        if (pending == null) {
+            Minemoticon.debug("Upload requested for an unknown emoji reference");
             return;
         }
 
-        CachedTransferPayload transfer = getTransferPayload(pack);
-        if (transfer == null) {
-            Minemoticon.debug("Pack emoji {} could not be sanitized for upload", name);
-            return;
-        }
-        if (checksum != null && !checksum.isEmpty() && !checksum.equals(transfer.checksum)) {
-            Minemoticon
-                .debug("Upload checksum mismatch for {}: expected {}, got {}", name, checksum, transfer.checksum);
-            return;
-        }
-
-        byte[] data = transfer.data;
-        int totalChunks = (data.length + EmoteTransferLimits.CHUNK_SIZE_BYTES - 1)
-            / EmoteTransferLimits.CHUNK_SIZE_BYTES;
+        pending.requestedAtMs = System.currentTimeMillis();
+        byte[] data = pending.payload.data;
+        int totalChunks = EmoteTransferLimits.chunksFor(data.length);
         for (int i = 0; i < totalChunks; i++) {
             int start = i * EmoteTransferLimits.CHUNK_SIZE_BYTES;
             int end = Math.min(start + EmoteTransferLimits.CHUNK_SIZE_BYTES, data.length);
-            byte[] chunk = java.util.Arrays.copyOfRange(data, start, end);
             NetworkHandler.INSTANCE.sendToServer(
-                new PacketEmoteDataUpload(name, pack.getPackFolder(), transfer.checksum, pua, i, totalChunks, chunk));
+                new PacketEmoteDataUpload(
+                    pending.name,
+                    pending.namespace,
+                    pending.payload.checksum,
+                    pua,
+                    i,
+                    totalChunks,
+                    Arrays.copyOfRange(data, start, end)));
         }
 
         Minemoticon.debug(
             "Uploading emote {} from {} ({} bytes, {} chunks, pua={})",
-            name,
-            pack.getPackFolder(),
+            pending.name,
+            pending.namespace,
             data.length,
             totalChunks,
             pua);
+    }
+
+    // What the server takes as a name. Only labels the emoji for others, so close enough is fine.
+    private static String wireName(String name) {
+        String clean = name.replaceAll("[^a-zA-Z0-9_-]+", "_");
+        return clean.length() > MAX_WIRE_NAME_LENGTH ? clean.substring(0, MAX_WIRE_NAME_LENGTH) : clean;
     }
 
     public static void onEmoteBroadcast(String name, String checksum, String senderName, byte type, String category,
@@ -246,12 +260,14 @@ public class EmoteClientHandler {
             Minemoticon.debug("Ignoring emote broadcast with invalid checksum: {}", checksum);
             return;
         }
-        if (type == PacketEmoteBroadcast.TYPE_CLIENT_EMOTE && !EmojiConfig.receiveClientEmotes) {
+        boolean usable = type == PacketEmoteBroadcast.TYPE_SERVER_PACK;
+        boolean oneOffPua = EmojiPua.isReservedOneOffToken(pua);
+        // Ours always count: forgetting them would register each one again every session
+        boolean own = type == PacketEmoteBroadcast.TYPE_CLIENT_EMOTE && isLocalPlayerAlias(senderName);
+        if (type == PacketEmoteBroadcast.TYPE_CLIENT_EMOTE && !own && !oneOffPua && !EmojiConfig.receiveClientEmotes) {
             return;
         }
 
-        boolean usable = type == PacketEmoteBroadcast.TYPE_SERVER_PACK;
-        boolean oneOffPua = EmojiPua.isReservedOneOffToken(pua);
         String tooltipText = (type == PacketEmoteBroadcast.TYPE_ONE_OFF || oneOffPua) ? senderName : "";
         String effectiveCategory = (category != null && !category.isEmpty()) ? category
             : (usable ? "Server" : "Remote");
@@ -267,22 +283,10 @@ public class EmoteClientHandler {
         if (EmojiPua.isPuaToken(pua)) {
             requestedPuaResolves.remove(pua);
             missingPuas.remove(pua);
-            requestedPuaRegistrations.remove(pua);
-            boolean handledPendingLocalAlias = false;
-            if (type == PacketEmoteBroadcast.TYPE_CLIENT_EMOTE && isLocalPlayerAlias(senderName)) {
-                rememberSessionPua(checksum, pua);
-                handledPendingLocalAlias = remapPendingLocalForChecksum(checksum, pua);
-            }
             if (rememberOneOffTooltip(pua, tooltipText)) {
                 scheduleChatRefresh();
             }
-            if (handledPendingLocalAlias) {
-                return;
-            }
-            PendingLocalPua pendingLocal = pendingLocalPuas.remove(pua);
-            if (pendingLocal != null && checksum != null && !checksum.isEmpty()) {
-                sessionPuasByChecksum.put(checksum, pua);
-                sessionPuasByPackKey.put(pendingLocal.pack.getNamespaced(), pua);
+            if (own && confirmLocalPua(checksum, pua)) {
                 return;
             }
         }
@@ -298,23 +302,62 @@ public class EmoteClientHandler {
         }
 
         List<PendingAlias> aliases = pendingAliases.computeIfAbsent(checksum, ignored -> new ArrayList<>());
-        boolean knownAlias = aliases.stream()
-            .anyMatch(alias -> alias.name.equals(name) && alias.namespace.equals(namespace != null ? namespace : ""));
-        if (!knownAlias) {
-            aliases.add(new PendingAlias(name, effectiveCategory, namespace, tooltipText, pua, usable, isIcon));
-        }
+        PendingAlias alias = new PendingAlias(name, effectiveCategory, namespace, tooltipText, pua, usable, isIcon);
+        aliases.removeIf(
+            other -> other.name.equals(name) && other.namespace.equals(alias.namespace) && other.pua.equals(alias.pua));
+        aliases.add(alias);
 
         queueDownloadRequest(checksum);
     }
 
     public static void onEmoteReject(String name, String reason, String pua) {
-        if (EmojiPua.isPuaToken(pua)) {
-            releaseRejectedPua(pua);
+        PendingLocalPua pending = pendingLocalPuas.remove(pua);
+        if (pending != null) {
+            rejectedUntilByChecksum.put(pending.payload.checksum, System.currentTimeMillis() + REJECT_COOLDOWN_MS);
+            name = pending.pack.name;
+            if (Minecraft.getMinecraft().currentScreen instanceof EmojiTextScreen screen) {
+                screen.minemoticon$replaceEmoji(pua, pending.pack.getInsertText());
+            }
+        }
+        if (EmojiPua.isPuaToken(pua) && !(ClientEmojiHandler.EMOJI_PUA_LOOKUP.get(pua) instanceof EmojiFromRemote)) {
+            forgetPua(pua);
         }
 
         String emojiName = name != null && !name.isEmpty() ? ":" + name + ":" : "custom emoji";
         String detail = reason != null && !reason.isEmpty() ? reason : "Server rejected the emoji";
         showClientWarning(emojiName + " was rejected by the server: " + detail);
+    }
+
+    // Shows the box from now on, as everyone else does
+    private static void forgetPua(String pua) {
+        Emoji emoji = ClientEmojiHandler.EMOJI_PUA_LOOKUP.remove(pua);
+        if (emoji instanceof EmojiFromRemote remote) {
+            remote.destroy();
+        }
+        sessionPuasByChecksum.values()
+            .remove(pua);
+        requestedPuaResolves.remove(pua);
+        missingPuas.add(pua);
+    }
+
+    public static void onEmojisDeleted(List<String> puas) {
+        puas.forEach(EmoteClientHandler::forgetPua);
+        Set<String> deleted = new HashSet<>(puas);
+        for (List<PendingAlias> aliases : pendingAliases.values()) {
+            aliases.removeIf(alias -> deleted.contains(alias.pua));
+        }
+        // There may be room for these now
+        rejectedUntilByChecksum.clear();
+    }
+
+    // The pack objects are gone and their files may have changed. Emojis already sent keep the image
+    // they were sent with, which the server has.
+    public static void onPacksReloaded() {
+        clearTransferPayloadCache();
+        rejectedUntilByChecksum.clear();
+        ClientEmojiHandler.EMOJI_PUA_LOOKUP.entrySet()
+            .removeIf(
+                entry -> entry.getValue() instanceof EmojiFromPack && !pendingLocalPuas.containsKey(entry.getKey()));
     }
 
     private static void showPackTransferWarning(String emojiName, String reason) {
@@ -337,46 +380,13 @@ public class EmoteClientHandler {
         }
     }
 
-    private static void releaseRejectedPua(String pua) {
-        requestedPuaRegistrations.remove(pua);
-        requestedPuaResolves.remove(pua);
-        missingPuas.remove(pua);
-
-        PendingLocalPua pending = pendingLocalPuas.remove(pua);
-        if (pending != null) {
-            String checksumPua = sessionPuasByChecksum.get(pending.checksum);
-            if (pua.equals(checksumPua)) {
-                sessionPuasByChecksum.remove(pending.checksum);
-            }
-
-            String packKey = pending.pack.getNamespaced();
-            String packPua = sessionPuasByPackKey.get(packKey);
-            if (pua.equals(packPua)) {
-                sessionPuasByPackKey.remove(packKey);
-            }
-        }
-
-        Emoji existing = ClientEmojiHandler.EMOJI_PUA_LOOKUP.get(pua);
-        if (existing instanceof EmojiFromPack || existing instanceof EmojiFromRemote) {
-            ClientEmojiHandler.EMOJI_PUA_LOOKUP.remove(pua);
-        }
-
-        if (!availablePuas.contains(pua)) {
-            availablePuas.addFirst(pua);
-        }
-        leasedPuas.add(pua);
-    }
-
     public static void onPuaLeaseGrant(String puas) {
-        if (puas == null || puas.isEmpty()) {
-            return;
-        }
         for (String pua : EmojiPua.decodeLeasePayload(puas)) {
-            if (!EmojiPua.isPuaToken(pua) || leasedPuas.contains(pua) || availablePuas.contains(pua)) {
-                continue;
+            // 1.0.0 servers can offer one that's still in use here
+            if (!availablePuas.contains(pua) && !pendingLocalPuas.containsKey(pua)
+                && !sessionPuasByChecksum.containsValue(pua)) {
+                availablePuas.addLast(pua);
             }
-            leasedPuas.add(pua);
-            availablePuas.addLast(pua);
         }
     }
 
@@ -403,39 +413,36 @@ public class EmoteClientHandler {
             && senderName.equals(minecraft.thePlayer.getCommandSenderName());
     }
 
-    private static void rememberSessionPua(String checksum, String pua) {
-        if (!EmoteTransferLimits.isValidChecksum(checksum) || !EmojiPua.isPuaToken(pua)) {
-            return;
-        }
-        sessionPuasByChecksum.put(checksum, pua);
-    }
-
-    private static boolean remapPendingLocalForChecksum(String checksum, String pua) {
-        if (!EmoteTransferLimits.isValidChecksum(checksum) || !EmojiPua.isPuaToken(pua)) {
-            return false;
-        }
-        boolean remapped = false;
-        Iterator<Map.Entry<String, PendingLocalPua>> iterator = pendingLocalPuas.entrySet()
+    // The server has our emoji under this reference. True if it was one we were waiting for, which is
+    // already drawn from the pack.
+    private static boolean confirmLocalPua(String checksum, String pua) {
+        boolean confirmed = false;
+        Iterator<PendingLocalPua> iterator = pendingLocalPuas.values()
             .iterator();
         while (iterator.hasNext()) {
-            PendingLocalPua pending = iterator.next()
-                .getValue();
-            if (!checksum.equals(pending.checksum)) {
+            PendingLocalPua pending = iterator.next();
+            if (!checksum.equals(pending.payload.checksum)) {
                 continue;
             }
-            requestedPuaRegistrations.remove(pending.pua);
-            requestedPuaResolves.remove(pending.pua);
-            missingPuas.remove(pending.pua);
-            sessionPuasByPackKey.put(pending.pack.getNamespaced(), pua);
             iterator.remove();
-            remapped = true;
+            confirmed = true;
+            if (!pua.equals(pending.pua)) {
+                // Kept under another one instead
+                forgetPua(pending.pua);
+                ClientEmojiHandler.EMOJI_PUA_LOOKUP.put(pua, pending.pack);
+            }
         }
-        return remapped;
+        if (confirmed) {
+            sessionPuasByChecksum.put(checksum, pua);
+        } else {
+            sessionPuasByChecksum.putIfAbsent(checksum, pua);
+        }
+        return confirmed;
     }
 
     // True while the server still owes us the emoji behind this token or its image
     public static boolean isPuaPending(String pua) {
-        if (EmojiConfig.receiveClientEmotes && requestedPuaResolves.contains(pua)) {
+        if (requestedPuaResolves.contains(pua)) {
             return true;
         }
         for (List<PendingAlias> aliases : pendingAliases.values()) {
@@ -455,18 +462,14 @@ public class EmoteClientHandler {
 
         PendingLocalPua pendingLocal = pendingLocalPuas.get(pua);
         if (pendingLocal != null) {
-            if (requestedPuaRegistrations.add(pua)) {
-                NetworkHandler.INSTANCE.sendToServer(
-                    new PacketPuaRegisterRequest(
-                        pua,
-                        pendingLocal.name,
-                        pendingLocal.namespace,
-                        pendingLocal.checksum));
+            if (pendingLocal.attempts == 0) {
+                register(pendingLocal);
             }
             return;
         }
 
-        if (ClientEmojiHandler.EMOJI_PUA_LOOKUP.containsKey(pua) || missingPuas.contains(pua)) {
+        if (ClientEmojiHandler.EMOJI_PUA_LOOKUP.containsKey(pua) || missingPuas.contains(pua)
+            || !EmojiConfig.receiveClientEmotes && !EmojiPua.isReservedOneOffToken(pua)) {
             return;
         }
 
@@ -475,32 +478,41 @@ public class EmoteClientHandler {
         }
     }
 
+    private static void register(PendingLocalPua pending) {
+        pending.attempts++;
+        pending.requestedAtMs = System.currentTimeMillis();
+        NetworkHandler.INSTANCE.sendToServer(
+            new PacketPuaRegisterRequest(pending.pua, pending.name, pending.namespace, pending.payload.checksum));
+    }
+
     public static void onEmoteDataDownload(String checksum, int chunkIndex, int totalChunks, byte[] data) {
-        if (!EmoteTransferLimits.isValidChecksum(checksum)
-            || !EmoteTransferLimits.isValidChunkShape(chunkIndex, totalChunks)
-            || data == null
-            || data.length > EmoteTransferLimits.CHUNK_SIZE_BYTES) {
-            return;
-        }
-
-        PendingDownload pending = pendingDownloads.get(checksum);
+        PendingDownload pending = downloads.get(checksum);
         if (pending == null) {
-            pending = new PendingDownload(checksum, totalChunks);
-            pendingDownloads.put(checksum, pending);
-        } else if (pending.totalChunks != totalChunks) {
+            return;
+        }
+        if (totalChunks == 0) {
+            giveUpDownload(pending, "the server doesn't have it");
+            return;
+        }
+        if (!EmoteTransferLimits.isValidChunkShape(chunkIndex, totalChunks)
+            || pending.chunks != null && pending.chunks.length != totalChunks) {
             return;
         }
 
-        if (chunkIndex < 0 || chunkIndex >= pending.totalChunks || pending.chunks[chunkIndex] != null) {
+        if (pending.chunks == null) {
+            pending.chunks = new byte[totalChunks][];
+        }
+        pending.active = true;
+        pending.lastProgressMs = System.currentTimeMillis();
+        if (pending.chunks[chunkIndex] != null) {
             return;
         }
-
         pending.chunks[chunkIndex] = data;
         pending.received++;
 
-        if (pending.received >= pending.totalChunks) {
-            pendingDownloads.remove(checksum);
+        if (pending.received == totalChunks) {
             processDownload(pending);
+            pumpQueuedDownloads();
         }
     }
 
@@ -513,22 +525,17 @@ public class EmoteClientHandler {
     }
 
     private static void reset(boolean deleteCacheFiles) {
-        pendingDownloads.clear();
+        downloads.clear();
         pendingAliases.clear();
-        requestedDownloads.clear();
-        queuedDownloads.clear();
-        activeDownloads.clear();
         pendingLocalPuas.clear();
         sessionPuasByChecksum.clear();
-        sessionPuasByPackKey.clear();
+        rejectedUntilByChecksum.clear();
         availablePuas.clear();
-        leasedPuas.clear();
-        requestedPuaRegistrations.clear();
         requestedPuaResolves.clear();
         missingPuas.clear();
         oneOffTooltipByPua.clear();
         clearTransferPayloadCache();
-        clearRemoteEmojis(true);
+        clearRemoteEmojis(remote -> true);
         ClientEmojiHandler.EMOJI_PUA_LOOKUP.clear();
         if (deleteCacheFiles) {
             deleteRemoteCacheFiles();
@@ -537,30 +544,38 @@ public class EmoteClientHandler {
 
     public static void tick() {
         long now = System.currentTimeMillis();
-        List<String> timedOut = new ArrayList<>();
-        for (Map.Entry<String, Long> entry : activeDownloads.entrySet()) {
-            if (now - entry.getValue() > DOWNLOAD_TIMEOUT_MS) {
-                timedOut.add(entry.getKey());
+        for (PendingDownload pending : new ArrayList<>(downloads.values())) {
+            if (pending.active && now - pending.lastProgressMs > DOWNLOAD_TIMEOUT_MS) {
+                // The chunks stay, late ones still count
+                failDownloadAttempt(pending, "no answer from the server");
             }
         }
-
-        for (String checksum : timedOut) {
-            activeDownloads.remove(checksum);
-            requestedDownloads.remove(checksum);
-            pendingDownloads.remove(checksum);
-            pendingAliases.remove(checksum);
-            Minemoticon.debug("Timed out remote emote download for {}", checksum);
-        }
-
         pumpQueuedDownloads();
+
+        for (PendingLocalPua pending : new ArrayList<>(pendingLocalPuas.values())) {
+            if (pending.attempts == 0 || now - pending.requestedAtMs <= REGISTER_TIMEOUT_MS) {
+                continue;
+            }
+            if (pending.attempts < MAX_REGISTER_ATTEMPTS) {
+                register(pending);
+            } else {
+                onEmoteReject(pending.name, "No answer from the server", pending.pua);
+            }
+        }
     }
 
+    // Everything other players sent, for servers that don't say which emojis were deleted
     public static void clearRemoteEmojis() {
-        clearRemoteEmojis(false);
+        clearRemoteEmojis(remote -> !remote.isUsable());
+        requestedPuaResolves.clear();
+        missingPuas.clear();
     }
 
-    public static void invalidateTransferPayloadCache() {
-        clearTransferPayloadCache();
+    public static void clearServerPacks() {
+        clearRemoteEmojis(EmojiFromRemote::isUsable);
+        for (List<PendingAlias> aliases : pendingAliases.values()) {
+            aliases.removeIf(alias -> alias.usable);
+        }
     }
 
     private static void deleteRemoteCacheFiles() {
@@ -586,94 +601,110 @@ public class EmoteClientHandler {
         Minemoticon.debug("Deleted {} remote emote cache files", deleted);
     }
 
-    private static void clearRemoteEmojis(boolean includeUsable) {
-        for (Emoji emoji : new ArrayList<>(ClientEmojiHandler.EMOJI_LOOKUP.values())) {
-            if (emoji instanceof EmojiFromRemote remote && (includeUsable || !remote.isUsable())) {
-                remote.destroy();
+    private static void clearRemoteEmojis(Predicate<EmojiFromRemote> cleared) {
+        Predicate<Emoji> matches = emoji -> emoji instanceof EmojiFromRemote remote && cleared.test(remote);
+        for (Map<String, Emoji> lookup : Arrays
+            .asList(ClientEmojiHandler.EMOJI_LOOKUP, ClientEmojiHandler.EMOJI_PUA_LOOKUP)) {
+            for (Emoji emoji : lookup.values()) {
+                if (matches.test(emoji)) {
+                    ((EmojiFromRemote) emoji).destroy();
+                }
+            }
+            lookup.values()
+                .removeIf(matches);
+        }
+        for (Emoji emoji : ClientEmojiHandler.EMOJI_LIST) {
+            if (matches.test(emoji)) {
+                ((EmojiFromRemote) emoji).destroy();
             }
         }
-        ClientEmojiHandler.EMOJI_LOOKUP.values()
-            .removeIf(e -> e instanceof EmojiFromRemote remote && (includeUsable || !remote.isUsable()));
-        ClientEmojiHandler.EMOJI_LIST
-            .removeIf(e -> e instanceof EmojiFromRemote remote && (includeUsable || !remote.isUsable()));
-        ClientEmojiHandler.EMOJI_MAP.values()
-            .forEach(
-                list -> list
-                    .removeIf(e -> e instanceof EmojiFromRemote remote && (includeUsable || !remote.isUsable())));
-        ClientEmojiHandler.EMOJI_MAP.values()
-            .removeIf(List::isEmpty);
-        ClientEmojiHandler.PACK_CATEGORY_ICONS.entrySet()
-            .removeIf(
-                entry -> entry.getValue() instanceof EmojiFromRemote remote && (includeUsable || !remote.isUsable()));
-        ClientEmojiHandler.EMOJI_BY_SHORT_NAME.values()
-            .forEach(
-                list -> list
-                    .removeIf(e -> e instanceof EmojiFromRemote remote && (includeUsable || !remote.isUsable())));
-        ClientEmojiHandler.EMOJI_BY_SHORT_NAME.values()
-            .removeIf(List::isEmpty);
-        ClientEmojiHandler.EMOJI_PUA_LOOKUP.entrySet()
-            .removeIf(
-                entry -> entry.getValue() instanceof EmojiFromRemote remote && (includeUsable || !remote.isUsable()));
-        requestedPuaResolves.clear();
-        missingPuas.clear();
+        ClientEmojiHandler.EMOJI_LIST.removeIf(matches);
+        ClientEmojiHandler.PACK_CATEGORY_ICONS.values()
+            .removeIf(matches);
+        for (Map<String, List<Emoji>> lists : Arrays
+            .asList(ClientEmojiHandler.EMOJI_MAP, ClientEmojiHandler.EMOJI_BY_SHORT_NAME)) {
+            lists.values()
+                .forEach(list -> list.removeIf(matches));
+            lists.values()
+                .removeIf(List::isEmpty);
+        }
+        ClientEmojiHandler.restoreHiddenAliases();
         ClientEmojiHandler.buildPickerData();
-        Minemoticon.debug("Cleared {} remote emojis", includeUsable ? "all" : "client");
     }
 
     private static void processDownload(PendingDownload pending) {
-        long totalSize = 0L;
+        int totalSize = 0;
         for (byte[] chunk : pending.chunks) {
-            if (chunk == null) {
-                return;
-            }
             totalSize += chunk.length;
         }
-        if (totalSize <= 0L || totalSize > Integer.MAX_VALUE) {
-            finishDownload(pending.checksum);
-            return;
-        }
-
-        byte[] raw = new byte[(int) totalSize];
+        byte[] raw = new byte[totalSize];
         int offset = 0;
         for (byte[] chunk : pending.chunks) {
             System.arraycopy(chunk, 0, raw, offset, chunk.length);
             offset += chunk.length;
         }
+        pending.chunks = null;
+        pending.received = 0;
 
-        String checksum = EmoteServerHandler.sha1(raw);
-        if (!pending.checksum.equalsIgnoreCase(checksum)) {
-            finishDownload(pending.checksum);
-            Minemoticon.LOG
-                .warn("Dropped emote download with checksum mismatch: expected {}, got {}", pending.checksum, checksum);
+        if (!pending.checksum.equalsIgnoreCase(EmoteServerHandler.sha1(raw))) {
+            failDownloadAttempt(pending, "checksum mismatch");
             return;
         }
 
-        getCacheDir().mkdirs();
+        File cacheFile = new File(getCacheDir(), pending.checksum + EmojiImageLoader.fileExtensionForPayload(raw));
         try {
-            String extension = EmojiImageLoader.fileExtensionForPayload(raw);
-            File cacheFile = new File(getCacheDir(), checksum + extension);
+            EmojiImageLoader.validateDownload(raw);
+            getCacheDir().mkdirs();
             Files.write(cacheFile.toPath(), raw);
-            finishDownload(pending.checksum);
-            List<PendingAlias> aliases = pendingAliases.remove(pending.checksum);
-            if (aliases != null) {
-                for (PendingAlias alias : aliases) {
-                    registerRemoteEmoji(
-                        alias.name,
-                        checksum,
-                        cacheFile,
-                        alias.category,
-                        alias.namespace,
-                        alias.tooltipText,
-                        alias.pua,
-                        alias.usable,
-                        alias.isIcon);
-                }
-            }
         } catch (IOException e) {
-            finishDownload(pending.checksum);
-            Minemoticon.LOG.error("Failed to cache remote emote: {}", pending.checksum, e);
-        } finally {
-            pumpQueuedDownloads();
+            giveUpDownload(pending, e.getMessage());
+            return;
+        }
+        finishDownload(pending.checksum, cacheFile);
+    }
+
+    private static void finishDownload(String checksum, File cacheFile) {
+        downloads.remove(checksum);
+        List<PendingAlias> aliases = pendingAliases.remove(checksum);
+        if (aliases == null) {
+            return;
+        }
+        for (PendingAlias alias : aliases) {
+            registerRemoteEmoji(
+                alias.name,
+                checksum,
+                cacheFile,
+                alias.category,
+                alias.namespace,
+                alias.tooltipText,
+                alias.pua,
+                alias.usable,
+                alias.isIcon);
+        }
+    }
+
+    private static void failDownloadAttempt(PendingDownload pending, String reason) {
+        pending.active = false;
+        pending.failedAttempts++;
+        if (pending.failedAttempts >= MAX_DOWNLOAD_ATTEMPTS) {
+            giveUpDownload(pending, reason);
+            return;
+        }
+        pending.retryAtMs = System.currentTimeMillis() + (DOWNLOAD_RETRY_DELAY_MS << pending.failedAttempts);
+        Minemoticon.debug("Retrying remote emote download for {}: {}", pending.checksum, reason);
+    }
+
+    private static void giveUpDownload(PendingDownload pending, String reason) {
+        downloads.remove(pending.checksum);
+        List<PendingAlias> aliases = pendingAliases.remove(pending.checksum);
+        Minemoticon.LOG.warn("Could not download remote emote {}: {}", pending.checksum, reason);
+        if (aliases == null) {
+            return;
+        }
+        for (PendingAlias alias : aliases) {
+            if (EmojiPua.isPuaToken(alias.pua)) {
+                missingPuas.add(alias.pua);
+            }
         }
     }
 
@@ -685,11 +716,11 @@ public class EmoteClientHandler {
     }
 
     public static void queueDownloadRequest(String checksum) {
-        if (!EmoteTransferLimits.isValidChecksum(checksum) || !requestedDownloads.add(checksum)) {
+        if (!EmoteTransferLimits.isValidChecksum(checksum) || downloads.containsKey(checksum)) {
             return;
         }
 
-        queuedDownloads.addLast(checksum);
+        downloads.put(checksum, new PendingDownload(checksum));
         pumpQueuedDownloads();
     }
 
@@ -701,21 +732,34 @@ public class EmoteClientHandler {
     }
 
     private static void pumpQueuedDownloads() {
-        while (activeDownloads.size() < MAX_ACTIVE_DOWNLOADS && !queuedDownloads.isEmpty()) {
-            String checksum = queuedDownloads.removeFirst();
-            if (findCachedEmoteFile(checksum) != null) {
-                requestedDownloads.remove(checksum);
+        if (downloads.isEmpty()) {
+            return;
+        }
+        int active = 0;
+        for (PendingDownload pending : downloads.values()) {
+            if (pending.active) {
+                active++;
+            }
+        }
+        long now = System.currentTimeMillis();
+        for (PendingDownload pending : new ArrayList<>(downloads.values())) {
+            if (active >= MAX_ACTIVE_DOWNLOADS) {
+                return;
+            }
+            if (pending.active || now < pending.retryAtMs) {
+                continue;
+            }
+            File cached = findCachedEmoteFile(pending.checksum);
+            if (cached != null) {
+                finishDownload(pending.checksum, cached);
                 continue;
             }
 
-            activeDownloads.put(checksum, System.currentTimeMillis());
-            NetworkHandler.INSTANCE.sendToServer(new PacketEmoteDownloadRequest(checksum));
+            active++;
+            pending.active = true;
+            pending.lastProgressMs = now;
+            NetworkHandler.INSTANCE.sendToServer(new PacketEmoteDownloadRequest(pending.checksum));
         }
-    }
-
-    private static void finishDownload(String checksum) {
-        activeDownloads.remove(checksum);
-        requestedDownloads.remove(checksum);
     }
 
     private static void registerRemoteEmoji(String name, String checksum, File cacheFile, String category,
@@ -726,16 +770,22 @@ public class EmoteClientHandler {
         }
         boolean registerAlias = usable || pua == null || pua.isEmpty() || EmojiPua.isReservedOneOffToken(pua);
         if (registerAlias) {
-            ClientEmojiHandler.EMOJI_LOOKUP.put(":" + name + ":", emoji);
-            ClientEmojiHandler.registerShortName(":" + name + ":", emoji);
+            registerRemoteAlias(":" + name + ":", emoji);
             if (namespace != null && !namespace.isEmpty()) {
-                ClientEmojiHandler.EMOJI_LOOKUP.put(":" + namespace + "/" + name + ":", emoji);
-                ClientEmojiHandler.registerShortName(":" + namespace + "/" + name + ":", emoji);
+                registerRemoteAlias(":" + namespace + "/" + name + ":", emoji);
             }
         }
         if (EmojiPua.isPuaToken(pua)) {
             Emoji existing = ClientEmojiHandler.EMOJI_PUA_LOOKUP.get(pua);
-            if (existing == null || existing instanceof EmojiFromRemote) {
+            if (existing instanceof EmojiFromRemote replaced) {
+                if (!registerAlias && replaced.name.equals(name)
+                    && replaced.getChecksum()
+                        .equals(checksum)) {
+                    return;
+                }
+                replaced.destroy();
+            }
+            if (!(existing instanceof EmojiFromPack)) {
                 ClientEmojiHandler.EMOJI_PUA_LOOKUP.put(pua, emoji);
             }
         }
@@ -752,6 +802,23 @@ public class EmoteClientHandler {
         } else {
             EmojiRenderer.invalidateParseCache();
         }
+    }
+
+    private static void registerRemoteAlias(String key, EmojiFromRemote emoji) {
+        Emoji existing = ClientEmojiHandler.EMOJI_LOOKUP.get(key);
+        if (emoji.isUsable()) {
+            ClientEmojiHandler.EMOJI_LOOKUP.put(key, emoji);
+        } else {
+            // Nobody can type these, so they don't take a name from an emoji that can be typed
+            if (existing == null || existing instanceof EmojiFromRemote remote && !remote.isUsable()) {
+                ClientEmojiHandler.EMOJI_LOOKUP.put(key, emoji);
+            }
+            List<Emoji> sameName = ClientEmojiHandler.EMOJI_BY_SHORT_NAME.get(key);
+            if (sameName != null) {
+                sameName.removeIf(other -> other instanceof EmojiFromRemote remote && !remote.isUsable());
+            }
+        }
+        ClientEmojiHandler.registerShortName(key, emoji);
     }
 
     public static String getTooltipTextForPua(String pua) {
@@ -800,51 +867,26 @@ public class EmoteClientHandler {
             return pack.getInsertText();
         }
 
-        String existingPackPua = sessionPuasByPackKey.get(pack.getNamespaced());
-        if (EmojiPua.isPuaToken(existingPackPua)) {
-            ClientEmojiHandler.EMOJI_PUA_LOOKUP.put(existingPackPua, pack);
-            return existingPackPua;
-        }
-
-        String checksum = checksumForPack(pack);
-        if (checksum == null) {
+        CachedTransferPayload payload = getTransferPayload(pack);
+        if (payload == null) {
             return pack.getInsertText();
         }
 
-        String existingPua = sessionPuasByChecksum.get(checksum);
-        if (EmojiPua.isPuaToken(existingPua)) {
-            sessionPuasByPackKey.put(pack.getNamespaced(), existingPua);
-            ClientEmojiHandler.EMOJI_PUA_LOOKUP.put(existingPua, pack);
-            return existingPua;
+        String pua = sessionPuasByChecksum.get(payload.checksum);
+        if (pua == null) {
+            Long rejectedUntil = rejectedUntilByChecksum.get(payload.checksum);
+            if (rejectedUntil != null && System.currentTimeMillis() < rejectedUntil) {
+                return pack.getInsertText();
+            }
+            pua = availablePuas.pollFirst();
+            if (pua == null) {
+                return pack.getInsertText();
+            }
+            pendingLocalPuas.put(pua, new PendingLocalPua(pua, payload, pack));
+            sessionPuasByChecksum.put(payload.checksum, pua);
         }
-
-        String leasedPua = availablePuas.pollFirst();
-        if (leasedPua == null) {
-            return pack.getInsertText();
-        }
-
-        leasedPuas.remove(leasedPua);
-        PendingLocalPua pending = new PendingLocalPua(leasedPua, pack.name, pack.getPackFolder(), checksum, pack);
-        pendingLocalPuas.put(leasedPua, pending);
-        sessionPuasByChecksum.put(checksum, leasedPua);
-        sessionPuasByPackKey.put(pack.getNamespaced(), leasedPua);
-        ClientEmojiHandler.EMOJI_PUA_LOOKUP.put(leasedPua, pack);
-        return leasedPua;
-    }
-
-    private static EmojiFromPack findPackEmoji(String name, String namespace) {
-        Emoji emoji = namespace != null && !namespace.isEmpty()
-            ? ClientEmojiHandler.EMOJI_LOOKUP.get(":" + namespace + "/" + name + ":")
-            : null;
-        if (emoji == null) {
-            emoji = ClientEmojiHandler.EMOJI_LOOKUP.get(":" + name + ":");
-        }
-        return emoji instanceof EmojiFromPack pack ? pack : null;
-    }
-
-    private static String checksumForPack(EmojiFromPack pack) {
-        CachedTransferPayload transfer = getTransferPayload(pack);
-        return transfer != null ? transfer.checksum : null;
+        ClientEmojiHandler.EMOJI_PUA_LOOKUP.put(pua, pack);
+        return pua;
     }
 
     private static CachedTransferPayload getTransferPayload(EmojiFromPack pack) {
@@ -854,48 +896,32 @@ public class EmoteClientHandler {
         long lastModified = imageFile.lastModified();
 
         CachedTransferPayload cached = getCachedTransferPayload(cacheKey, fileSize, lastModified);
-        if (cached != null) {
-            return cached;
-        }
-
-        try {
+        if (cached == null) {
             byte[] data = sanitizePackForTransfer(pack);
-            if (data == null) {
-                return null;
-            }
-
-            CachedTransferPayload created = new CachedTransferPayload(
+            // Remembered when it can't be sent too, so the warning shows once and not with every use
+            cached = new CachedTransferPayload(
                 cacheKey,
                 fileSize,
                 lastModified,
-                data,
-                EmoteServerHandler.sha1(data));
-            cacheTransferPayload(created);
-            return created;
-        } catch (IOException e) {
-            Minemoticon.LOG.error("Failed to read pack emoji: {}", pack.name, e);
-            showPackTransferWarning(pack.name, "Failed to read the local file");
-            return null;
+                data != null ? data : new byte[0],
+                data != null ? EmoteServerHandler.sha1(data) : null);
+            cacheTransferPayload(cached);
         }
+        return cached.checksum != null ? cached : null;
     }
 
-    private static byte[] sanitizePackForTransfer(EmojiFromPack pack) throws IOException {
-        byte[] data = Files.readAllBytes(
-            pack.getImageFile()
-                .toPath());
+    private static byte[] sanitizePackForTransfer(EmojiFromPack pack) {
+        File file = pack.getImageFile();
         try {
-            return EmojiImageLoader.sanitizeForTransfer(
-                data,
-                pack.getImageFile()
-                    .getName(),
-                true,
-                128)
+            return EmojiImageLoader.sanitizeForTransfer(Files.readAllBytes(file.toPath()), file.getName(), true, 128)
                 .getBytes();
-        } catch (IOException e) {
-            Minemoticon.LOG.warn("Pack emoji {} is not transferable: {}", pack.name, e.getMessage());
+        } catch (NoSuchFileException e) {
+            showPackTransferWarning(pack.name, "The file is gone");
+        } catch (Exception e) {
+            Minemoticon.LOG.warn("Pack emoji {} is not transferable: {}", pack.name, e.toString());
             showPackTransferWarning(pack.name, e.getMessage());
-            return null;
         }
+        return null;
     }
 
     private static CachedTransferPayload getCachedTransferPayload(String cacheKey, long fileSize, long lastModified) {

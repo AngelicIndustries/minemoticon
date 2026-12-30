@@ -7,6 +7,7 @@ import cpw.mods.fml.common.event.FMLInitializationEvent;
 import cpw.mods.fml.common.event.FMLPostInitializationEvent;
 import cpw.mods.fml.common.event.FMLPreInitializationEvent;
 import cpw.mods.fml.common.event.FMLServerStartingEvent;
+import cpw.mods.fml.common.event.FMLServerStoppedEvent;
 import cpw.mods.fml.common.eventhandler.SubscribeEvent;
 import cpw.mods.fml.common.gameevent.PlayerEvent;
 import cpw.mods.fml.common.gameevent.TickEvent;
@@ -36,8 +37,11 @@ public class CommonProxy {
         event.registerServerCommand(new CommandReloadEmojis());
         event.registerServerCommand(new CommandClearEmojis());
         event.registerServerCommand(new CommandSendOneOff());
-        EmoteServerHandler.bootstrapPersistentStore();
-        EmoteServerHandler.loadServerPacks();
+        EmoteServerHandler.onServerStarting();
+    }
+
+    public void serverStopped(FMLServerStoppedEvent event) {
+        EmoteServerHandler.clearState();
     }
 
     @SubscribeEvent
@@ -45,10 +49,7 @@ public class CommonProxy {
         if (event.player instanceof EntityPlayerMP player) {
             Minemoticon.debug("Sending presence packet to {}", player.getCommandSenderName());
             NetworkHandler.INSTANCE.sendTo(new PacketServerPresence(), player);
-            EmoteServerHandler.sendServerPacksToPlayer(player);
-            EmoteServerHandler.sendOneOffsToPlayer(player);
-            EmoteServerHandler.sendPersistentAliasesToPlayer(player);
-            EmoteServerHandler.sendPuaLeasesToPlayer(player);
+            EmoteServerHandler.onPlayerJoined(player);
         }
     }
 

@@ -1,7 +1,5 @@
 package industries.angelic.minemoticon;
 
-import net.minecraft.server.MinecraftServer;
-
 import com.gtnewhorizon.gtnhlib.config.Config;
 
 @Config(modid = Minemoticon.MODID, category = "server", configSubDirectory = "minemoticon")
@@ -27,20 +25,16 @@ public class ServerConfig {
     @Config.RangeInt(min = 0, max = 100000)
     public static int maxStoredClientEmojiCountPerUser;
 
-    public static boolean isIntegratedSingleplayer() {
-        MinecraftServer server = MinecraftServer.getServer();
-        return server != null && server.isSinglePlayer();
+    // The host of a singleplayer or LAN world has no limits
+    public static int getEffectiveMaxClientEmoteSize(boolean host) {
+        return host ? Integer.MAX_VALUE : maxClientEmoteSize;
     }
 
-    public static int getEffectiveMaxClientEmoteSize() {
-        return isIntegratedSingleplayer() ? Integer.MAX_VALUE : maxClientEmoteSize;
+    public static long getEffectiveStoredClientEmojiBytesPerUser(boolean host) {
+        return host ? 0L : maxStoredClientEmojiBytesPerUser;
     }
 
-    public static long getEffectiveStoredClientEmojiBytesPerUser() {
-        return isIntegratedSingleplayer() ? 0L : maxStoredClientEmojiBytesPerUser;
-    }
-
-    public static int getEffectiveStoredClientEmojiCountPerUser() {
-        return isIntegratedSingleplayer() ? 0 : maxStoredClientEmojiCountPerUser;
+    public static int getEffectiveStoredClientEmojiCountPerUser(boolean host) {
+        return host ? 0 : maxStoredClientEmojiCountPerUser;
     }
 }

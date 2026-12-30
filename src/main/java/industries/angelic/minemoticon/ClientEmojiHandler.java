@@ -169,7 +169,6 @@ public class ClientEmojiHandler {
 
     public static void reloadPacks() {
         // Destroy old pack textures
-        EmoteClientHandler.invalidateTransferPayloadCache();
         for (var pack : PACK_EMOJIS) {
             pack.destroy();
             for (String key : pack.strings) {
@@ -181,18 +180,42 @@ public class ClientEmojiHandler {
             .forEach(list -> list.removeIf(e -> e instanceof EmojiFromPack));
         EMOJI_BY_SHORT_NAME.values()
             .removeIf(List::isEmpty);
-        for (var cat : new ArrayList<>(EMOJI_MAP.keySet())) {
-            if (!isStandardCategory(cat)) {
-                EMOJI_MAP.remove(cat);
-            }
-        }
+        EMOJI_MAP.values()
+            .forEach(list -> list.removeIf(e -> e instanceof EmojiFromPack));
+        EMOJI_MAP.values()
+            .removeIf(List::isEmpty);
+        PACK_CATEGORY_ICONS.values()
+            .removeIf(e -> e instanceof EmojiFromPack);
         PACK_EMOJIS.clear();
-        PACK_CATEGORY_ICONS.clear();
+        EmoteClientHandler.onPacksReloaded();
+        restoreHiddenAliases();
 
         loadPacks();
         reloadResourceEmojis(false);
         buildPickerData();
         Minemoticon.LOG.info("Reloaded packs: {} pack emojis", PACK_EMOJIS.size());
+    }
+
+    // An emoji that replaced another under the same :name: was removed, the other one gets it back
+    public static void restoreHiddenAliases() {
+        for (int i = PACK_EMOJIS.size() - 1; i >= 0; i--) {
+            EmojiFromPack pack = PACK_EMOJIS.get(i);
+            for (String key : pack.strings) {
+                EMOJI_LOOKUP.putIfAbsent(key, pack);
+            }
+        }
+        for (EmojiFromResource resource : RESOURCE_EMOJIS) {
+            EMOJI_LOOKUP.putIfAbsent(resource.getNamespaced(), resource);
+        }
+        for (var entry : EMOJI_BY_SHORT_NAME.entrySet()) {
+            if (!entry.getValue()
+                .isEmpty()) {
+                EMOJI_LOOKUP.putIfAbsent(
+                    entry.getKey(),
+                    entry.getValue()
+                        .get(0));
+            }
+        }
     }
 
     public static void reloadResourceEmojis() {

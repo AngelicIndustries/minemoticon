@@ -94,6 +94,17 @@ public final class EmojiAnimationCodec {
 
         byte[] atlasBytes = new byte[atlasLength];
         input.readFully(atlasBytes);
+        if (input.available() > 0) {
+            throw new IOException("Animated emoji has extra data");
+        }
+        PngHeader header = PngHeader.read(atlasBytes);
+        long rowCount = (frameCount + (long) framesPerRow - 1L) / framesPerRow;
+        if (header.width > EmojiImageLoader.MAX_ATLAS_SIDE || header.height > EmojiImageLoader.MAX_ATLAS_SIDE
+            || header.width != (long) framesPerRow * frameWidth
+            || header.height != rowCount * frameHeight) {
+            throw new IOException("Animated emoji atlas size is invalid");
+        }
+        PngHeader.requireClean(atlasBytes);
 
         BufferedImage atlasImage = ImageIO.read(new ByteArrayInputStream(atlasBytes));
         if (atlasImage == null) {

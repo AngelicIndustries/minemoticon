@@ -17,9 +17,11 @@ import com.gtnewhorizon.gtnhlib.config.ConfigException;
 import industries.angelic.minemoticon.config.MinemoticonGuiConfigFactory;
 import industries.angelic.minemoticon.gui.EmojiPickerGui;
 import industries.angelic.minemoticon.gui.EmojiSuggestionHelper;
+import industries.angelic.minemoticon.gui.EmojiTextScreen;
+import industries.angelic.minemoticon.text.EmojiPua;
 
 @Mixin(GuiChat.class)
-public abstract class MixinGuiChat extends GuiScreen {
+public abstract class MixinGuiChat extends GuiScreen implements EmojiTextScreen {
 
     @Shadow
     protected GuiTextField inputField;
@@ -116,6 +118,18 @@ public abstract class MixinGuiChat extends GuiScreen {
         if (minemoticon$picker.handleScroll(mouseX, mouseY, Integer.signum(delta))) {
             ci.cancel();
         }
+    }
+
+    @Override
+    public void minemoticon$replaceEmoji(String pua, String replacement) {
+        String text = inputField.getText();
+        String replaced = EmojiPua.replaceToken(text, pua, replacement, inputField.getMaxStringLength());
+        if (replaced.equals(text)) return;
+        int cursor = EmojiPua
+            .replaceToken(text.substring(0, inputField.getCursorPosition()), pua, replacement, Integer.MAX_VALUE)
+            .length();
+        inputField.setText(replaced);
+        inputField.setCursorPosition(cursor);
     }
 
     @Inject(method = "updateScreen", at = @At("TAIL"))

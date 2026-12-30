@@ -3,14 +3,19 @@ package industries.angelic.minemoticon.server;
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ThreadLocalRandom;
+import java.util.function.Predicate;
 
 import net.minecraft.nbt.NBTTagCompound;
 import net.minecraft.nbt.NBTTagList;
@@ -50,131 +55,119 @@ public final class PersistentEmoteStore {
             data.markDirty();
             Minemoticon.LOG.info("Pruned {} missing persistent emoji assets", removed);
         }
+        // Saved now, so a crash before the first world save doesn't start from the same references again
+        data.markDirty();
+        saveData();
     }
 
     public static synchronized boolean hasAsset(String checksum) {
         StoreData data = getData();
-        return data != null && data.assets.containsKey(checksum);
+        AssetMeta asset = data == null ? null : data.assets.get(checksum);
+        File dir = asset == null ? null : getStorageDir();
+        return dir != null && resolveAssetFile(dir, checksum, asset.extension).isFile();
     }
 
-    public static synchronized AssetMeta getAsset(String checksum) {
-        StoreData data = getData();
-        if (data == null) {
-            return null;
-        }
-        AssetMeta meta = data.assets.get(checksum);
-        return meta == null ? null : meta.copy();
-    }
-
-    public static synchronized QuotaCheckResult checkQuota(String owner, String checksum, int sizeBytes) {
+    public static synchronized QuotaCheckResult checkQuota(EmoteOwner owner, String checksum, int sizeBytes) {
         StoreData data = getData();
         if (data == null) {
             return QuotaCheckResult.denied(0, 0, 0, 0);
         }
 
-        long used = data.getUsedBytes(owner);
-        int usedCount = data.getUsedCount(owner);
-        long limit = ServerConfig.getEffectiveStoredClientEmojiBytesPerUser();
-        int countLimit = ServerConfig.getEffectiveStoredClientEmojiCountPerUser();
-        long additional = data.ownerHasChecksum(owner, checksum) ? 0L : sizeBytes;
-        int additionalCount = data.ownerHasChecksum(owner, checksum) ? 0 : 1;
+        long used = data.getUsedBytes(owner.key);
+        int usedCount = data.getUsedCount(owner.key);
+        long limit = getQuotaBytes(owner);
+        int countLimit = getQuotaCount(owner);
+        boolean owned = data.ownerHasChecksum(owner.key, checksum);
+        long additional = owned ? 0L : sizeBytes;
+        int additionalCount = owned ? 0 : 1;
 
-        boolean bytesAllowed = limit <= 0 || used + additional <= limit;
-        boolean countAllowed = countLimit <= 0 || usedCount + additionalCount <= countLimit;
+        // Another reference to an emoji they already have costs nothing, even over a lowered quota
+        boolean bytesAllowed = owned || limit <= 0 || used + additional <= limit;
+        boolean countAllowed = owned || countLimit <= 0 || usedCount + additionalCount <= countLimit;
         return bytesAllowed && countAllowed ? QuotaCheckResult.allowed(used, limit, usedCount, countLimit)
             : QuotaCheckResult.denied(used, limit, usedCount, countLimit);
     }
 
-    public static synchronized StoreResult store(String owner, String name, String namespace, String checksum,
-        byte[] sanitizedPayload, String extension, String preferredPua) throws IOException {
+    // Stores the payload unless an emoji with this checksum is already there, and gives it to the owner
+    // under pua. Null when there's no payload and no such emoji.
+    public static synchronized StoreResult store(EmoteOwner owner, String name, String namespace, String checksum,
+        byte[] payload, String extension, String pua) throws IOException {
         StoreData data = getData();
         if (data == null) {
             throw new IOException("World save is not available");
         }
 
-        AssetMeta existing = data.assets.get(checksum);
-        int sizeBytes = sanitizedPayload.length;
-        QuotaCheckResult quota = checkQuota(owner, checksum, sanitizedPayload.length);
-        if (!quota.allowed) {
-            return StoreResult.quotaExceeded(quota.usedBytes, quota.quotaBytes, quota.usedCount, quota.quotaCount);
-        }
-
-        File storageDir = getStorageDir();
-        if (storageDir == null) {
-            throw new IOException("Persistent emoji storage directory is not available");
-        }
-        storageDir.mkdirs();
-
-        if (existing == null) {
-            Files.write(resolveAssetFile(storageDir, checksum, extension).toPath(), sanitizedPayload);
-            data.assets.put(checksum, new AssetMeta(checksum, extension, sizeBytes, preferredPua));
-        } else {
-            extension = existing.extension;
-        }
-
-        data.putOwnerEmoji(owner, checksum, name, namespace, preferredPua);
-        data.markDirty();
-        return StoreResult.stored(
-            data.getUsedBytes(owner),
-            ServerConfig.getEffectiveStoredClientEmojiBytesPerUser(),
-            data.getUsedCount(owner),
-            ServerConfig.getEffectiveStoredClientEmojiCountPerUser(),
-            checksum,
-            extension);
-    }
-
-    public static synchronized StoreResult claimExisting(String owner, String name, String namespace, String checksum,
-        String preferredPua) {
-        StoreData data = getData();
-        if (data == null) {
-            return StoreResult.quotaExceeded(0, 0, 0, 0);
-        }
-
-        AssetMeta asset = data.assets.get(checksum);
-        if (asset == null) {
+        AssetMeta existing = hasAsset(checksum) ? data.assets.get(checksum) : null;
+        if (existing == null && payload == null) {
             return null;
         }
-
-        QuotaCheckResult quota = checkQuota(owner, checksum, asset.sizeBytes);
+        int sizeBytes = existing != null ? existing.sizeBytes : payload.length;
+        QuotaCheckResult quota = checkQuota(owner, checksum, sizeBytes);
         if (!quota.allowed) {
-            return StoreResult.quotaExceeded(quota.usedBytes, quota.quotaBytes, quota.usedCount, quota.quotaCount);
+            return new StoreResult(true, quota.usedBytes, quota.quotaBytes, quota.usedCount, quota.quotaCount, "");
         }
 
-        data.putOwnerEmoji(owner, checksum, name, namespace, preferredPua);
+        if (existing == null) {
+            File storageDir = getStorageDir();
+            if (storageDir == null) {
+                throw new IOException("Persistent emoji storage directory is not available");
+            }
+            storageDir.mkdirs();
+            writeAtomically(resolveAssetFile(storageDir, checksum, extension), payload);
+            data.assets.put(checksum, new AssetMeta(checksum, extension, sizeBytes, pua));
+        }
+
+        String canonicalPua = data.putOwnerEmoji(owner, checksum, name, namespace, pua);
         data.markDirty();
-        return StoreResult.stored(
-            data.getUsedBytes(owner),
-            ServerConfig.getEffectiveStoredClientEmojiBytesPerUser(),
-            data.getUsedCount(owner),
-            ServerConfig.getEffectiveStoredClientEmojiCountPerUser(),
-            checksum,
-            asset.extension);
+        return new StoreResult(
+            false,
+            data.getUsedBytes(owner.key),
+            quota.quotaBytes,
+            data.getUsedCount(owner.key),
+            quota.quotaCount,
+            canonicalPua);
     }
 
-    public static synchronized List<OwnerEmojiEntry> getEntriesForOwner(String owner) {
+    // A crash mid-write must not leave half an image under a valid name
+    private static void writeAtomically(File file, byte[] payload) throws IOException {
+        File partial = new File(file.getParentFile(), file.getName() + ".tmp");
+        Files.write(partial.toPath(), payload);
+        Files.move(partial.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING);
+    }
+
+    // Called when a player joins: records their current name, and hands them what older versions
+    // stored under it
+    public static synchronized void onOwnerJoined(EmoteOwner owner) {
+        StoreData data = getData();
+        if (data != null && data.adopt(owner)) {
+            data.markDirty();
+        }
+    }
+
+    public static synchronized List<OwnerEmojiEntry> getEntriesForOwner(EmoteOwner owner) {
         StoreData data = getData();
         if (data == null) {
             return Collections.emptyList();
         }
-        return data.getOwnerEntries(owner);
+        return data.getOwnerEntries(owner.key);
     }
 
-    public static synchronized long getUsedBytes(String owner) {
+    public static synchronized long getUsedBytes(EmoteOwner owner) {
         StoreData data = getData();
-        return data == null ? 0L : data.getUsedBytes(owner);
+        return data == null ? 0L : data.getUsedBytes(owner.key);
     }
 
-    public static synchronized long getQuotaBytes() {
-        return ServerConfig.getEffectiveStoredClientEmojiBytesPerUser();
+    public static long getQuotaBytes(EmoteOwner owner) {
+        return ServerConfig.getEffectiveStoredClientEmojiBytesPerUser(owner.isHost());
     }
 
-    public static synchronized int getUsedCount(String owner) {
+    public static synchronized int getUsedCount(EmoteOwner owner) {
         StoreData data = getData();
-        return data == null ? 0 : data.getUsedCount(owner);
+        return data == null ? 0 : data.getUsedCount(owner.key);
     }
 
-    public static synchronized int getQuotaCount() {
-        return ServerConfig.getEffectiveStoredClientEmojiCountPerUser();
+    public static int getQuotaCount(EmoteOwner owner) {
+        return ServerConfig.getEffectiveStoredClientEmojiCountPerUser(owner.isHost());
     }
 
     public static synchronized byte[] readPayload(String checksum) throws IOException {
@@ -197,59 +190,29 @@ public final class PersistentEmoteStore {
         return file.isFile() ? Files.readAllBytes(file.toPath()) : null;
     }
 
-    public static synchronized int clearOwner(String owner) {
+    public static synchronized Removal removeEmoji(EmoteOwner owner, String checksum) {
         StoreData data = getData();
-        if (data == null) {
-            return 0;
-        }
-
-        int removed = data.clearOwner(owner, getStorageDir());
-        if (removed > 0) {
-            data.markDirty();
-        }
-        return removed;
+        return data == null ? Removal.NONE : data.remove(owner.key::equals, checksum, getStorageDir());
     }
 
-    public static synchronized int clearAll() {
+    public static synchronized Removal clearOwner(EmoteOwner owner) {
         StoreData data = getData();
-        if (data == null) {
-            return 0;
-        }
-
-        int removed = data.clearAll(getStorageDir());
-        if (removed > 0) {
-            data.markDirty();
-        }
-        return removed;
+        return data == null ? Removal.NONE : data.remove(owner.key::equals, null, getStorageDir());
     }
 
-    public static synchronized boolean removeOwnerEmoji(String owner, String checksum) {
+    public static synchronized Removal clearOwnersNamed(String name) {
         StoreData data = getData();
-        if (data == null) {
-            return false;
-        }
-
-        boolean removed = data.removeOwnerEmoji(owner, checksum, getStorageDir());
-        if (removed) {
-            data.markDirty();
-        }
-        return removed;
+        return data == null ? Removal.NONE : data.remove(data.keysNamed(name)::contains, null, getStorageDir());
     }
 
-    public static synchronized List<BroadcastAlias> getAllAliases() {
+    public static synchronized Removal clearAll() {
         StoreData data = getData();
-        if (data == null) {
-            return Collections.emptyList();
-        }
-        return data.getAllAliases();
+        return data == null ? Removal.NONE : data.remove(key -> true, null, getStorageDir());
     }
 
-    public static synchronized Set<String> getAssignedPuas() {
+    public static synchronized List<BroadcastAlias> getAliasesForOwner(EmoteOwner owner) {
         StoreData data = getData();
-        if (data == null) {
-            return Collections.emptySet();
-        }
-        return data.getAssignedPuas();
+        return data == null ? Collections.emptyList() : data.getAliases(owner.key);
     }
 
     public static synchronized BroadcastAlias getAliasForPua(String pua) {
@@ -260,35 +223,30 @@ public final class PersistentEmoteStore {
         return data.getAliasForPua(pua);
     }
 
-    public static synchronized BroadcastAlias getAliasForOwnerChecksum(String owner, String checksum) {
+    public static synchronized String canonicalizeText(EmoteOwner owner, String text) {
         StoreData data = getData();
-        if (data == null || owner == null || owner.isEmpty() || checksum == null || checksum.isEmpty()) {
-            return null;
-        }
-        return data.getAliasForOwnerChecksum(owner, checksum);
-    }
-
-    public static synchronized String canonicalizeText(String owner, String text) {
-        StoreData data = getData();
-        if (data == null || owner == null || owner.isEmpty() || text == null || text.isEmpty()) {
+        if (data == null || text == null || text.isEmpty()) {
             return text;
         }
-        return data.canonicalizeText(owner, text);
+        return data.canonicalizeText(owner.key, text);
+    }
+
+    // A reference nothing in this world has used before. They end up in signs, books and item names, so
+    // one that comes back would turn old text into another emoji.
+    public static synchronized String allocatePua(Predicate<String> inUse) {
+        StoreData data = getData();
+        return data == null ? null : data.allocatePua(inUse);
+    }
+
+    // Next slot for a one-off, or -1 without a world. Goes round once they're used up.
+    public static synchronized int allocateOneOffSlot() {
+        StoreData data = getData();
+        return data == null ? -1 : data.allocateOneOffSlot();
     }
 
     public static synchronized int getAliasCount() {
         StoreData data = getData();
         return data == null ? 0 : data.getAliasCount();
-    }
-
-    public static synchronized File findAssetFile(String checksum) {
-        AssetMeta meta = getAsset(checksum);
-        File dir = getStorageDir();
-        if (meta == null || dir == null) {
-            return null;
-        }
-        File file = resolveAssetFile(dir, checksum, meta.extension);
-        return file.isFile() ? file : null;
     }
 
     private static StoreData getData() {
@@ -303,6 +261,13 @@ public final class PersistentEmoteStore {
             world.setItemData(DATA_NAME, data);
         }
         return data;
+    }
+
+    private static void saveData() {
+        WorldServer world = getWorld();
+        if (world != null && world.mapStorage != null) {
+            world.mapStorage.saveAllData();
+        }
     }
 
     private static WorldServer getWorld() {
@@ -341,9 +306,6 @@ public final class PersistentEmoteStore {
             this.pua = pua != null ? pua : "";
         }
 
-        private AssetMeta copy() {
-            return new AssetMeta(checksum, extension, sizeBytes, pua);
-        }
     }
 
     public static final class OwnerEmojiEntry {
@@ -405,50 +367,70 @@ public final class PersistentEmoteStore {
 
     public static final class StoreResult {
 
-        public final boolean stored;
         public final boolean quotaExceeded;
         public final long usedBytes;
         public final long quotaBytes;
         public final int usedCount;
         public final int quotaCount;
-        public final String checksum;
-        public final String extension;
+        // What the emoji is reachable by. Only differs from the one asked for once the owner has too many.
+        public final String pua;
 
-        private StoreResult(boolean stored, boolean quotaExceeded, long usedBytes, long quotaBytes, int usedCount,
-            int quotaCount, String checksum, String extension) {
-            this.stored = stored;
+        private StoreResult(boolean quotaExceeded, long usedBytes, long quotaBytes, int usedCount, int quotaCount,
+            String pua) {
             this.quotaExceeded = quotaExceeded;
             this.usedBytes = usedBytes;
             this.quotaBytes = quotaBytes;
             this.usedCount = usedCount;
             this.quotaCount = quotaCount;
-            this.checksum = checksum;
-            this.extension = extension;
+            this.pua = pua;
         }
+    }
 
-        public static StoreResult stored(long usedBytes, long quotaBytes, int usedCount, int quotaCount,
-            String checksum, String extension) {
-            return new StoreResult(true, false, usedBytes, quotaBytes, usedCount, quotaCount, checksum, extension);
-        }
+    public static final class Removal {
 
-        public static StoreResult quotaExceeded(long usedBytes, long quotaBytes, int usedCount, int quotaCount) {
-            return new StoreResult(false, true, usedBytes, quotaBytes, usedCount, quotaCount, "", "");
+        static final Removal NONE = new Removal(0, Collections.emptyList());
+
+        public final int emojis;
+        public final List<String> puas;
+
+        private Removal(int emojis, List<String> puas) {
+            this.emojis = emojis;
+            this.puas = puas;
         }
     }
 
     public static class StoreData extends WorldSavedData {
 
+        // Emojis stored by versions that only knew player names, until that player joins
+        private static final String NAME_KEY_PREFIX = "name:";
+        // Leases older versions handed out past the highest stored reference may be in the world's text
+        private static final int LEGACY_LEASE_MARGIN = 1024;
+        // A crash loses what was handed out since the last world save, though a chunk may have been saved with it
+        private static final int CRASH_LEASE_MARGIN = 2048;
+        private static final int CRASH_ONE_OFF_MARGIN = 16;
+        private static final int MAX_PUAS_PER_ALIAS = 256;
+
         private final Map<String, AssetMeta> assets = new LinkedHashMap<>();
-        private final Map<String, LinkedHashMap<String, OwnerAlias>> owners = new LinkedHashMap<>();
+        private final Map<String, OwnerData> owners = new LinkedHashMap<>();
+        private Map<String, BroadcastAlias> aliasesByPua;
+        private int nextPuaIndex;
+        private int nextOneOffSlot;
 
         public StoreData(String name) {
             super(name);
         }
 
         @Override
+        public void markDirty() {
+            aliasesByPua = null;
+            super.markDirty();
+        }
+
+        @Override
         public void readFromNBT(NBTTagCompound compound) {
             assets.clear();
             owners.clear();
+            aliasesByPua = null;
 
             NBTTagList assetList = compound.getTagList("Assets", 10);
             for (int i = 0; i < assetList.tagCount(); i++) {
@@ -469,12 +451,16 @@ public final class PersistentEmoteStore {
             NBTTagList ownerList = compound.getTagList("Owners", 10);
             for (int i = 0; i < ownerList.tagCount(); i++) {
                 NBTTagCompound ownerTag = ownerList.getCompoundTagAt(i);
-                String owner = ownerTag.getString("Owner");
-                if (owner == null || owner.isEmpty()) {
-                    continue;
+                String name = ownerTag.getString("Owner");
+                String key = ownerTag.getString("Uuid");
+                if (key.isEmpty()) {
+                    if (name.isEmpty()) {
+                        continue;
+                    }
+                    key = NAME_KEY_PREFIX + name;
                 }
 
-                LinkedHashMap<String, OwnerAlias> aliases = new LinkedHashMap<>();
+                OwnerData owner = new OwnerData(name);
                 NBTTagList aliasList = ownerTag.getTagList("Entries", 10);
                 for (int j = 0; j < aliasList.tagCount(); j++) {
                     NBTTagCompound aliasTag = aliasList.getCompoundTagAt(j);
@@ -483,25 +469,47 @@ public final class PersistentEmoteStore {
                         continue;
                     }
 
-                    String aliasPua = aliasTag.getString("Pua");
-                    if (!EmojiPua.isPuaToken(aliasPua)) {
-                        AssetMeta asset = assets.get(checksum);
-                        aliasPua = asset != null ? asset.pua : "";
-                    }
-
-                    aliases.put(
+                    OwnerAlias alias = new OwnerAlias(
                         checksum,
-                        new OwnerAlias(
-                            checksum,
-                            aliasTag.getString("Name"),
-                            aliasTag.getString("Namespace"),
-                            aliasPua));
+                        aliasTag.getString("Name"),
+                        aliasTag.getString("Namespace"));
+                    alias.addPua(aliasTag.getString("Pua"));
+                    String others = aliasTag.getString("OtherPuas");
+                    for (int k = 0; k + EmojiPua.TOKEN_LENGTH <= others.length(); k += EmojiPua.TOKEN_LENGTH) {
+                        alias.addPua(others.substring(k, k + EmojiPua.TOKEN_LENGTH));
+                    }
+                    owner.aliases.put(checksum, alias);
                 }
 
-                if (!aliases.isEmpty()) {
-                    owners.put(owner, aliases);
+                if (!owner.aliases.isEmpty()) {
+                    owners.put(key, owner);
                 }
             }
+
+            nextOneOffSlot = compound.hasKey("NextOneOff") ? compound.getInteger("NextOneOff") + CRASH_ONE_OFF_MARGIN
+                : 0;
+            nextPuaIndex = compound.hasKey("NextPua") ? compound.getInteger("NextPua") + CRASH_LEASE_MARGIN
+                : highestPuaIndex() + 1 + LEGACY_LEASE_MARGIN;
+        }
+
+        private int highestPuaIndex() {
+            int highest = -1;
+            for (AssetMeta asset : assets.values()) {
+                highest = Math.max(highest, leasableIndex(asset.pua));
+            }
+            for (OwnerData owner : owners.values()) {
+                for (OwnerAlias alias : owner.aliases.values()) {
+                    for (String pua : alias.puas) {
+                        highest = Math.max(highest, leasableIndex(pua));
+                    }
+                }
+            }
+            return highest;
+        }
+
+        private static int leasableIndex(String pua) {
+            int index = EmojiPua.toTokenIndex(pua);
+            return EmojiPua.isReservedOneOffIndex(index) ? -1 : index;
         }
 
         @Override
@@ -518,44 +526,51 @@ public final class PersistentEmoteStore {
             compound.setTag("Assets", assetList);
 
             NBTTagList ownerList = new NBTTagList();
-            for (Map.Entry<String, LinkedHashMap<String, OwnerAlias>> ownerEntry : owners.entrySet()) {
-                if (ownerEntry.getValue()
-                    .isEmpty()) {
+            for (Map.Entry<String, OwnerData> ownerEntry : owners.entrySet()) {
+                OwnerData owner = ownerEntry.getValue();
+                if (owner.aliases.isEmpty()) {
                     continue;
                 }
 
                 NBTTagCompound ownerTag = new NBTTagCompound();
-                ownerTag.setString("Owner", ownerEntry.getKey());
+                ownerTag.setString("Owner", owner.name);
+                if (!ownerEntry.getKey()
+                    .startsWith(NAME_KEY_PREFIX)) {
+                    ownerTag.setString("Uuid", ownerEntry.getKey());
+                }
 
                 NBTTagList entryList = new NBTTagList();
-                for (OwnerAlias alias : ownerEntry.getValue()
-                    .values()) {
+                for (OwnerAlias alias : owner.aliases.values()) {
                     NBTTagCompound aliasTag = new NBTTagCompound();
                     aliasTag.setString("Checksum", alias.checksum);
                     aliasTag.setString("Name", alias.name);
                     aliasTag.setString("Namespace", alias.namespace);
-                    aliasTag.setString("Pua", alias.pua);
+                    aliasTag.setString("Pua", alias.primaryPua());
+                    if (alias.puas.size() > 1) {
+                        aliasTag.setString("OtherPuas", String.join("", alias.puas.subList(1, alias.puas.size())));
+                    }
                     entryList.appendTag(aliasTag);
                 }
                 ownerTag.setTag("Entries", entryList);
                 ownerList.appendTag(ownerTag);
             }
             compound.setTag("Owners", ownerList);
+            compound.setInteger("NextPua", nextPuaIndex);
+            compound.setInteger("NextOneOff", nextOneOffSlot);
         }
 
-        private boolean ownerHasChecksum(String owner, String checksum) {
-            LinkedHashMap<String, OwnerAlias> aliases = owners.get(owner);
-            return aliases != null && aliases.containsKey(checksum);
+        private Map<String, OwnerAlias> aliasesOf(String ownerKey) {
+            OwnerData owner = owners.get(ownerKey);
+            return owner == null ? Collections.emptyMap() : owner.aliases;
         }
 
-        private long getUsedBytes(String owner) {
-            LinkedHashMap<String, OwnerAlias> aliases = owners.get(owner);
-            if (aliases == null || aliases.isEmpty()) {
-                return 0L;
-            }
+        private boolean ownerHasChecksum(String ownerKey, String checksum) {
+            return aliasesOf(ownerKey).containsKey(checksum);
+        }
 
+        private long getUsedBytes(String ownerKey) {
             long used = 0L;
-            for (String checksum : aliases.keySet()) {
+            for (String checksum : aliasesOf(ownerKey).keySet()) {
                 AssetMeta asset = assets.get(checksum);
                 if (asset != null) {
                     used += asset.sizeBytes;
@@ -564,31 +579,58 @@ public final class PersistentEmoteStore {
             return used;
         }
 
-        private int getUsedCount(String owner) {
-            LinkedHashMap<String, OwnerAlias> aliases = owners.get(owner);
-            return aliases == null ? 0 : aliases.size();
+        private int getUsedCount(String ownerKey) {
+            return aliasesOf(ownerKey).size();
         }
 
-        private void putOwnerEmoji(String owner, String checksum, String name, String namespace, String preferredPua) {
-            LinkedHashMap<String, OwnerAlias> aliases = owners.computeIfAbsent(owner, ignored -> new LinkedHashMap<>());
-            OwnerAlias existingAlias = aliases.get(checksum);
-            AssetMeta asset = assets.get(checksum);
-            String aliasPua = normalizeOwnerPua(
-                existingAlias != null ? existingAlias.pua : (asset != null ? asset.pua : ""),
-                preferredPua,
-                owner,
-                checksum);
-            aliases.put(checksum, new OwnerAlias(checksum, name, namespace, aliasPua));
+        // Every reference the owner registers for an emoji keeps working: it may already be in text.
+        // Returns the one to announce.
+        private String putOwnerEmoji(EmoteOwner owner, String checksum, String name, String namespace, String pua) {
+            OwnerData data = owners.computeIfAbsent(owner.key, ignored -> new OwnerData(owner.name));
+            data.name = owner.name;
+            OwnerAlias previous = data.aliases.get(checksum);
+            OwnerAlias alias = new OwnerAlias(checksum, name, namespace);
+            if (previous != null) {
+                alias.puas.addAll(previous.puas);
+            }
+            data.aliases.put(checksum, alias);
+            if (alias.puas.contains(pua)) {
+                return pua;
+            }
+            if (alias.puas.size() >= MAX_PUAS_PER_ALIAS || !alias.addPua(pua)) {
+                return alias.primaryPua();
+            }
+            return pua;
         }
 
-        private List<OwnerEmojiEntry> getOwnerEntries(String owner) {
-            LinkedHashMap<String, OwnerAlias> aliases = owners.get(owner);
-            if (aliases == null || aliases.isEmpty()) {
-                return Collections.emptyList();
+        boolean adopt(EmoteOwner owner) {
+            boolean changed = false;
+            OwnerData current = owners.get(owner.key);
+            if (current != null && !current.name.equals(owner.name)) {
+                current.name = owner.name;
+                changed = true;
             }
 
+            OwnerData legacy = owners.remove(NAME_KEY_PREFIX + owner.name);
+            if (legacy == null) {
+                return changed;
+            }
+            if (current == null) {
+                owners.put(owner.key, legacy);
+                return true;
+            }
+            for (OwnerAlias alias : legacy.aliases.values()) {
+                OwnerAlias existing = current.aliases.putIfAbsent(alias.checksum, alias);
+                if (existing != null) {
+                    alias.puas.forEach(existing::addPua);
+                }
+            }
+            return true;
+        }
+
+        private List<OwnerEmojiEntry> getOwnerEntries(String ownerKey) {
             List<OwnerEmojiEntry> entries = new ArrayList<>();
-            for (OwnerAlias alias : aliases.values()) {
+            for (OwnerAlias alias : aliasesOf(ownerKey).values()) {
                 AssetMeta asset = assets.get(alias.checksum);
                 if (asset == null) {
                     continue;
@@ -596,107 +638,88 @@ public final class PersistentEmoteStore {
                 entries.add(new OwnerEmojiEntry(alias.checksum, alias.name, alias.namespace, asset.sizeBytes));
             }
             entries.sort(
-                Comparator
-                    .comparing(
-                        (OwnerEmojiEntry entry) -> entry.name == null ? "" : entry.name,
-                        String.CASE_INSENSITIVE_ORDER)
+                Comparator.comparing((OwnerEmojiEntry entry) -> entry.name, String.CASE_INSENSITIVE_ORDER)
                     .thenComparing(entry -> entry.checksum));
             return entries;
         }
 
-        private int clearOwner(String owner, File storageDir) {
-            LinkedHashMap<String, OwnerAlias> aliases = owners.remove(owner);
-            if (aliases == null || aliases.isEmpty()) {
-                return 0;
+        private Set<String> keysNamed(String name) {
+            Set<String> keys = new HashSet<>();
+            for (Map.Entry<String, OwnerData> entry : owners.entrySet()) {
+                if (entry.getValue().name.equalsIgnoreCase(name)) {
+                    keys.add(entry.getKey());
+                }
             }
-
-            cleanupUnownedAssets(storageDir);
-            return aliases.size();
+            return keys;
         }
 
-        private int clearAll(File storageDir) {
+        // A null checksum removes everything the owners have
+        private Removal remove(Predicate<String> ownerKeys, String checksum, File storageDir) {
             int removed = 0;
-            for (LinkedHashMap<String, OwnerAlias> aliases : owners.values()) {
-                removed += aliases.size();
-            }
-            owners.clear();
-            assets.clear();
-            if (storageDir != null && storageDir.isDirectory()) {
-                File[] files = storageDir.listFiles();
-                if (files != null) {
-                    for (File file : files) {
-                        if (file.isFile()) {
-                            file.delete();
-                        }
+            List<String> puas = new ArrayList<>();
+            for (Map.Entry<String, OwnerData> entry : owners.entrySet()) {
+                if (!ownerKeys.test(entry.getKey())) {
+                    continue;
+                }
+                Iterator<OwnerAlias> aliases = entry.getValue().aliases.values()
+                    .iterator();
+                while (aliases.hasNext()) {
+                    OwnerAlias alias = aliases.next();
+                    if (checksum == null || checksum.equals(alias.checksum)) {
+                        aliases.remove();
+                        puas.addAll(alias.puas);
+                        removed++;
                     }
                 }
             }
-            return removed;
-        }
-
-        private boolean removeOwnerEmoji(String owner, String checksum, File storageDir) {
-            LinkedHashMap<String, OwnerAlias> aliases = owners.get(owner);
-            if (aliases == null || aliases.remove(checksum) == null) {
-                return false;
+            if (removed == 0) {
+                return Removal.NONE;
             }
-            if (aliases.isEmpty()) {
-                owners.remove(owner);
-            }
+            owners.values()
+                .removeIf(owner -> owner.aliases.isEmpty());
             cleanupUnownedAssets(storageDir);
-            return true;
+            markDirty();
+            return new Removal(removed, puas);
         }
 
         private void cleanupUnownedAssets(File storageDir) {
-            Set<String> ownedChecksums = new LinkedHashSet<>();
-            for (Map<String, OwnerAlias> aliases : owners.values()) {
-                ownedChecksums.addAll(aliases.keySet());
+            Set<String> ownedChecksums = new HashSet<>();
+            for (OwnerData owner : owners.values()) {
+                ownedChecksums.addAll(owner.aliases.keySet());
             }
 
-            List<String> removed = new ArrayList<>();
-            for (AssetMeta asset : assets.values()) {
+            Iterator<AssetMeta> iterator = assets.values()
+                .iterator();
+            while (iterator.hasNext()) {
+                AssetMeta asset = iterator.next();
                 if (ownedChecksums.contains(asset.checksum)) {
                     continue;
                 }
-                removed.add(asset.checksum);
+                iterator.remove();
                 if (storageDir != null) {
                     resolveAssetFile(storageDir, asset.checksum, asset.extension).delete();
                 }
             }
-
-            for (String checksum : removed) {
-                assets.remove(checksum);
-            }
         }
 
-        private List<BroadcastAlias> getAllAliases() {
+        List<BroadcastAlias> getAliases(String ownerKey) {
             List<BroadcastAlias> aliases = new ArrayList<>();
-            for (Map.Entry<String, LinkedHashMap<String, OwnerAlias>> ownerEntry : owners.entrySet()) {
-                for (OwnerAlias alias : ownerEntry.getValue()
-                    .values()) {
-                    AssetMeta asset = assets.get(alias.checksum);
-                    if (asset == null) {
-                        continue;
-                    }
-                    aliases.add(
-                        new BroadcastAlias(
-                            ownerEntry.getKey(),
-                            alias.name,
-                            alias.namespace,
-                            alias.checksum,
-                            EmojiPua.isPuaToken(resolveAliasPua(alias, asset)) ? resolveAliasPua(alias, asset) : ""));
+            for (OwnerAlias alias : aliasesOf(ownerKey).values()) {
+                if (assets.containsKey(alias.checksum) && !alias.puas.isEmpty()) {
+                    aliases.add(broadcastAlias(owners.get(ownerKey), alias, alias.primaryPua()));
                 }
             }
-            aliases.sort(
-                Comparator.comparing((BroadcastAlias alias) -> alias.owner, String.CASE_INSENSITIVE_ORDER)
-                    .thenComparing(alias -> alias.name, String.CASE_INSENSITIVE_ORDER)
-                    .thenComparing(alias -> alias.checksum));
             return aliases;
+        }
+
+        private static BroadcastAlias broadcastAlias(OwnerData owner, OwnerAlias alias, String pua) {
+            return new BroadcastAlias(owner.name, alias.name, alias.namespace, alias.checksum, pua);
         }
 
         private int getAliasCount() {
             int count = 0;
-            for (Map<String, OwnerAlias> aliases : owners.values()) {
-                count += aliases.size();
+            for (OwnerData owner : owners.values()) {
+                count += owner.aliases.size();
             }
             return count;
         }
@@ -706,104 +729,83 @@ public final class PersistentEmoteStore {
                 return 0;
             }
 
-            int removed = 0;
-            List<String> missing = new ArrayList<>();
+            Set<String> missing = new HashSet<>();
             for (AssetMeta asset : assets.values()) {
                 if (!resolveAssetFile(storageDir, asset.checksum, asset.extension).isFile()) {
                     missing.add(asset.checksum);
                 }
             }
-
             if (missing.isEmpty()) {
                 return 0;
             }
 
-            for (String checksum : missing) {
-                assets.remove(checksum);
-                removed++;
-            }
-
-            for (LinkedHashMap<String, OwnerAlias> aliases : owners.values()) {
-                aliases.keySet()
-                    .removeIf(missing::contains);
+            assets.keySet()
+                .removeAll(missing);
+            for (OwnerData owner : owners.values()) {
+                owner.aliases.keySet()
+                    .removeAll(missing);
             }
             owners.values()
-                .removeIf(Map::isEmpty);
-            return removed;
+                .removeIf(owner -> owner.aliases.isEmpty());
+            return missing.size();
         }
 
-        private boolean ensurePuaAssignments() {
-            boolean changed = false;
-            for (Map.Entry<String, LinkedHashMap<String, OwnerAlias>> ownerEntry : new ArrayList<>(owners.entrySet())) {
-                LinkedHashMap<String, OwnerAlias> aliases = ownerEntry.getValue();
-                for (Map.Entry<String, OwnerAlias> aliasEntry : new ArrayList<>(aliases.entrySet())) {
-                    OwnerAlias alias = aliasEntry.getValue();
-                    AssetMeta asset = assets.get(alias.checksum);
-                    String fallback = asset != null ? asset.pua : "";
-                    if (EmojiPua.isPuaToken(alias.pua)) {
-                        continue;
-                    }
-                    aliasEntry.setValue(
-                        new OwnerAlias(
-                            alias.checksum,
-                            alias.name,
-                            alias.namespace,
-                            normalizeOwnerPua(fallback, "", ownerEntry.getKey(), alias.checksum)));
-                    changed = true;
+        // The first versions kept one reference per image instead of per owner
+        boolean ensurePuaAssignments() {
+            Set<String> used = new HashSet<>();
+            for (OwnerData owner : owners.values()) {
+                for (OwnerAlias alias : owner.aliases.values()) {
+                    used.addAll(alias.puas);
                 }
             }
 
-            for (Map.Entry<String, AssetMeta> entry : new ArrayList<>(assets.entrySet())) {
-                AssetMeta asset = entry.getValue();
-                if (EmojiPua.isPuaToken(asset.pua)) {
-                    continue;
+            boolean changed = false;
+            for (OwnerData owner : owners.values()) {
+                for (OwnerAlias alias : owner.aliases.values()) {
+                    if (!alias.puas.isEmpty()) {
+                        continue;
+                    }
+                    String pua = assets.get(alias.checksum).pua;
+                    if (!EmojiPua.isPuaToken(pua) || used.contains(pua)) {
+                        pua = allocatePua(used::contains);
+                    }
+                    alias.addPua(pua);
+                    used.add(pua);
+                    changed = true;
                 }
-                String fallback = findAnyAliasPua(asset.checksum);
-                if (!EmojiPua.isPuaToken(fallback)) {
-                    fallback = allocateNextPua();
-                }
-                entry.setValue(new AssetMeta(asset.checksum, asset.extension, asset.sizeBytes, fallback));
-                changed = true;
             }
             return changed;
         }
 
-        private Set<String> getAssignedPuas() {
-            Set<String> assigned = new LinkedHashSet<>();
-            for (LinkedHashMap<String, OwnerAlias> aliases : owners.values()) {
-                for (OwnerAlias alias : aliases.values()) {
-                    if (EmojiPua.isPuaToken(alias.pua)) {
-                        assigned.add(alias.pua);
-                    }
-                }
+        String allocatePua(Predicate<String> inUse) {
+            int limit = EmojiPua.reservedOneOffStartIndex();
+            if (nextPuaIndex >= 0 && nextPuaIndex < limit) {
+                super.markDirty();
+                return EmojiPua.fromTokenIndex(nextPuaIndex++);
             }
-            if (assigned.isEmpty()) {
-                for (AssetMeta asset : assets.values()) {
-                    if (EmojiPua.isPuaToken(asset.pua)) {
-                        assigned.add(asset.pua);
-                    }
-                }
-            }
-            return assigned;
-        }
 
-        private String allocateNextPua() {
-            Set<String> used = getAssignedPuas();
-            for (int i = 0; i < EmojiPua.TOKEN_COUNT; i++) {
-                if (EmojiPua.isReservedOneOffIndex(i)) {
-                    continue;
-                }
-                String token = EmojiPua.fromTokenIndex(i);
-                if (!used.contains(token)) {
-                    return token;
+            // Tens of millions later there are no unused ones left. Take any that no emoji has now.
+            int start = ThreadLocalRandom.current()
+                .nextInt(limit);
+            for (int i = 0; i < limit; i++) {
+                String pua = EmojiPua.fromTokenIndex((start + i) % limit);
+                if (!inUse.test(pua) && getAliasForPua(pua) == null) {
+                    return pua;
                 }
             }
             throw new IllegalStateException("Ran out of private-use emoji references");
         }
 
-        private String canonicalizeText(String owner, String text) {
-            LinkedHashMap<String, OwnerAlias> aliases = owners.get(owner);
-            if (aliases == null || aliases.isEmpty()) {
+        int allocateOneOffSlot() {
+            int slot = Math.floorMod(nextOneOffSlot, EmojiPua.RESERVED_ONE_OFF_COUNT);
+            nextOneOffSlot = (slot + 1) % EmojiPua.RESERVED_ONE_OFF_COUNT;
+            super.markDirty();
+            return slot;
+        }
+
+        private String canonicalizeText(String ownerKey, String text) {
+            Map<String, OwnerAlias> aliases = aliasesOf(ownerKey);
+            if (aliases.isEmpty()) {
                 return text;
             }
 
@@ -835,7 +837,7 @@ public final class PersistentEmoteStore {
                     continue;
                 }
 
-                i = end + 1;
+                i = end; // this colon may open the next one
             }
 
             if (rewritten == null) {
@@ -847,122 +849,51 @@ public final class PersistentEmoteStore {
             return rewritten.toString();
         }
 
-        private String findReplacementForToken(LinkedHashMap<String, OwnerAlias> aliases, String token) {
-            if (token == null || token.isEmpty()) {
+        private String findReplacementForToken(Map<String, OwnerAlias> aliases, String token) {
+            if (token.isEmpty()) {
                 return null;
             }
 
-            if (token.indexOf('/') >= 0) {
-                for (OwnerAlias alias : aliases.values()) {
-                    if (token.equals(alias.namespace + "/" + alias.name)) {
-                        AssetMeta asset = assets.get(alias.checksum);
-                        String pua = resolveAliasPua(alias, asset);
-                        return EmojiPua.isPuaToken(pua) ? pua : null;
-                    }
-                }
-                return null;
-            }
-
+            boolean namespaced = token.indexOf('/') >= 0;
             OwnerAlias match = null;
             for (OwnerAlias alias : aliases.values()) {
-                if (!token.equals(alias.name)) {
+                if (!token.equals(namespaced ? alias.namespace + "/" + alias.name : alias.name)) {
                     continue;
+                }
+                if (namespaced) {
+                    return alias.primaryPua();
                 }
                 if (match != null) {
                     return null;
                 }
                 match = alias;
             }
-
-            if (match == null) {
-                return null;
-            }
-
-            AssetMeta asset = assets.get(match.checksum);
-            String pua = resolveAliasPua(match, asset);
-            return EmojiPua.isPuaToken(pua) ? pua : null;
+            return match == null ? null : match.primaryPua();
         }
 
-        private BroadcastAlias getAliasForPua(String pua) {
-            for (Map.Entry<String, LinkedHashMap<String, OwnerAlias>> ownerEntry : owners.entrySet()) {
-                for (OwnerAlias alias : ownerEntry.getValue()
-                    .values()) {
-                    AssetMeta asset = assets.get(alias.checksum);
-                    String aliasPua = resolveAliasPua(alias, asset);
-                    if (aliasPua.equals(pua)) {
-                        return new BroadcastAlias(
-                            ownerEntry.getKey(),
-                            alias.name,
-                            alias.namespace,
-                            alias.checksum,
-                            aliasPua);
+        BroadcastAlias getAliasForPua(String pua) {
+            if (aliasesByPua == null) {
+                Map<String, BroadcastAlias> index = new HashMap<>();
+                for (OwnerData owner : owners.values()) {
+                    for (OwnerAlias alias : owner.aliases.values()) {
+                        for (String aliasPua : alias.puas) {
+                            index.putIfAbsent(aliasPua, broadcastAlias(owner, alias, aliasPua));
+                        }
                     }
                 }
+                aliasesByPua = index;
             }
-            return null;
+            return aliasesByPua.get(pua);
         }
+    }
 
-        private BroadcastAlias getAliasForOwnerChecksum(String owner, String checksum) {
-            LinkedHashMap<String, OwnerAlias> aliases = owners.get(owner);
-            if (aliases == null) {
-                return null;
-            }
-            OwnerAlias alias = aliases.get(checksum);
-            if (alias == null) {
-                return null;
-            }
-            AssetMeta asset = assets.get(checksum);
-            String aliasPua = resolveAliasPua(alias, asset);
-            return new BroadcastAlias(
-                owner,
-                alias.name,
-                alias.namespace,
-                alias.checksum,
-                EmojiPua.isPuaToken(aliasPua) ? aliasPua : "");
-        }
+    private static final class OwnerData {
 
-        private String normalizeOwnerPua(String fallbackPua, String preferredPua, String owner, String checksum) {
-            if (EmojiPua.isPuaToken(fallbackPua) && isPuaAvailableForOwner(fallbackPua, owner, checksum)) {
-                return fallbackPua;
-            }
-            if (EmojiPua.isPuaToken(preferredPua) && isPuaAvailableForOwner(preferredPua, owner, checksum)) {
-                return preferredPua;
-            }
-            return allocateNextPua();
-        }
+        private String name;
+        private final LinkedHashMap<String, OwnerAlias> aliases = new LinkedHashMap<>();
 
-        private boolean isPuaAvailableForOwner(String pua, String owner, String checksum) {
-            for (Map.Entry<String, LinkedHashMap<String, OwnerAlias>> ownerEntry : owners.entrySet()) {
-                for (OwnerAlias alias : ownerEntry.getValue()
-                    .values()) {
-                    if (!alias.pua.equals(pua)) {
-                        continue;
-                    }
-                    if (ownerEntry.getKey()
-                        .equals(owner) && alias.checksum.equals(checksum)) {
-                        return true;
-                    }
-                    return false;
-                }
-            }
-            return true;
-        }
-
-        private String resolveAliasPua(OwnerAlias alias, AssetMeta asset) {
-            if (alias != null && EmojiPua.isPuaToken(alias.pua)) {
-                return alias.pua;
-            }
-            return asset != null ? asset.pua : "";
-        }
-
-        private String findAnyAliasPua(String checksum) {
-            for (LinkedHashMap<String, OwnerAlias> aliases : owners.values()) {
-                OwnerAlias alias = aliases.get(checksum);
-                if (alias != null && EmojiPua.isPuaToken(alias.pua)) {
-                    return alias.pua;
-                }
-            }
-            return "";
+        private OwnerData(String name) {
+            this.name = name;
         }
     }
 
@@ -971,13 +902,21 @@ public final class PersistentEmoteStore {
         private final String checksum;
         private final String name;
         private final String namespace;
-        private final String pua;
+        // The first is the one the owner's client gets when they join
+        private final List<String> puas = new ArrayList<>(1);
 
-        private OwnerAlias(String checksum, String name, String namespace, String pua) {
+        private OwnerAlias(String checksum, String name, String namespace) {
             this.checksum = checksum;
             this.name = name != null ? name : "";
             this.namespace = namespace != null ? namespace : "";
-            this.pua = pua != null ? pua : "";
+        }
+
+        private boolean addPua(String pua) {
+            return EmojiPua.isPuaToken(pua) && !puas.contains(pua) && puas.add(pua);
+        }
+
+        private String primaryPua() {
+            return puas.isEmpty() ? "" : puas.get(0);
         }
     }
 }

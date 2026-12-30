@@ -17,8 +17,7 @@ public class PacketServerEmojiClearMine implements IMessage {
 
         @Override
         public IMessage onMessage(PacketServerEmojiClearMine message, MessageContext ctx) {
-            int removed = EmoteServerHandler
-                .clearStoredEmojiForPlayer(ctx.getServerHandler().playerEntity.getCommandSenderName());
+            int removed = EmoteServerHandler.clearStoredEmojisForPlayer(ctx.getServerHandler().playerEntity);
             EmoteServerHandler.sendStoredEmojiListToPlayer(
                 ctx.getServerHandler().playerEntity,
                 removed > 0 ? "Deleted all stored emojis" : "No stored emojis to delete");
