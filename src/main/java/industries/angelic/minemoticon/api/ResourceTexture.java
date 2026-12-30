@@ -17,19 +17,26 @@ import industries.angelic.minemoticon.image.EmojiImageData;
 import industries.angelic.minemoticon.image.EmojiImageLoader;
 import industries.angelic.minemoticon.render.EmojiTextureUtil;
 
-public class ResourceTexture extends AbstractTexture {
+public class ResourceTexture extends AbstractTexture implements EmojiTexture {
 
     private final ResourceLocation sourceLocation;
     private final AtomicReference<EmojiImageData> pendingImage = new AtomicReference<>();
     private volatile boolean uploaded;
+    private volatile boolean failed;
     private volatile EmojiImageData imageData;
 
     public ResourceTexture(ResourceLocation sourceLocation) {
         this.sourceLocation = sourceLocation;
     }
 
+    @Override
     public boolean isUploaded() {
         return uploaded;
+    }
+
+    @Override
+    public boolean isFailed() {
+        return failed;
     }
 
     @Override
@@ -38,13 +45,15 @@ public class ResourceTexture extends AbstractTexture {
             try {
                 IResource resource = resourceManager.getResource(sourceLocation);
                 if (resource == null) {
+                    failed = true;
                     return;
                 }
                 try (InputStream stream = resource.getInputStream()) {
                     byte[] bytes = IOUtils.toByteArray(stream);
                     pendingImage.set(EmojiImageLoader.read(bytes, sourceLocation.getResourcePath()));
                 }
-            } catch (IOException e) {
+            } catch (Exception e) {
+                failed = true;
                 Minemoticon.LOG.error("Failed to load resource emoji from {}", sourceLocation, e);
             }
         });

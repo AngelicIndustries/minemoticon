@@ -433,6 +433,21 @@ public class EmoteClientHandler {
         return remapped;
     }
 
+    // True while the server still owes us the emoji behind this token or its image
+    public static boolean isPuaPending(String pua) {
+        if (EmojiConfig.receiveClientEmotes && requestedPuaResolves.contains(pua)) {
+            return true;
+        }
+        for (List<PendingAlias> aliases : pendingAliases.values()) {
+            for (PendingAlias alias : aliases) {
+                if (pua.equals(alias.pua)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     public static void onPuaObserved(String pua) {
         if (!ServerCapabilities.hasServerMod() || !EmojiPua.isPuaToken(pua)) {
             return;

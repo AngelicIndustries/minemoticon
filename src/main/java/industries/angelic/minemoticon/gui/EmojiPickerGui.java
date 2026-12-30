@@ -22,6 +22,7 @@ import industries.angelic.minemoticon.compat.ScrollAxis;
 import industries.angelic.minemoticon.network.EmoteClientHandler;
 import industries.angelic.minemoticon.render.EmojiQuadBatch;
 import industries.angelic.minemoticon.render.EmojiRenderer;
+import industries.angelic.minemoticon.render.LoadingSpinner;
 
 public class EmojiPickerGui {
 
@@ -272,7 +273,12 @@ public class EmojiPickerGui {
                 Minecraft.getMinecraft()
                     .getTextureManager()
                     .bindTexture(texLoc);
-                float brightness = gearHovered ? 0.9f : 0.6f;
+            }
+            float brightness = gearHovered ? 0.9f : 0.6f;
+            var gearState = EmojiRenderer.getLoadState(texLoc);
+            if (gearState == EmojiRenderer.LoadState.LOADING) {
+                LoadingSpinner.drawInEmojiBox(gfx, gfy, brightness);
+            } else if (gearState == EmojiRenderer.LoadState.READY) {
                 GL11.glColor4f(brightness, brightness, brightness, 1.0f);
                 float[] guv = gearEmoji.getUV();
                 float gu0 = guv != null ? guv[0] : 0, gv0 = guv != null ? guv[1] : 0;
@@ -467,17 +473,11 @@ public class EmojiPickerGui {
         }
 
         if (!open && !buttonEmoji.isLoaded() && !shouldWarmupButtonEmoji()) {
-            renderFallbackButton(mouseX, mouseY);
+            renderButtonSpinner(mouseX, mouseY);
             return;
         }
 
-        if (!buttonEmoji.isLoaded()) {
-            renderFallbackButton(mouseX, mouseY);
-        }
         renderButtonEmoji(mouseX, mouseY);
-        if (!buttonEmoji.isLoaded()) {
-            renderFallbackButton(mouseX, mouseY);
-        }
     }
 
     private boolean shouldWarmupButtonEmoji() {
@@ -501,21 +501,43 @@ public class EmojiPickerGui {
         font.drawStringWithShadow(":)", buttonX, buttonY + 1, textColor);
     }
 
+    private void renderButtonSpinner(int mouseX, int mouseY) {
+        LoadingSpinner.drawInEmojiBox(buttonX, buttonY - 1.0f, getButtonBrightness(mouseX, mouseY));
+    }
+
+    private float getButtonBrightness(int mouseX, int mouseY) {
+        boolean hovered = mouseX >= buttonX && mouseX < buttonX + CELL && mouseY >= buttonY && mouseY < buttonY + CELL;
+        return hovered || open ? 0.9f : 0.6f;
+    }
+
     private void renderButtonEmoji(int mouseX, int mouseY) {
         var texLoc = buttonEmoji.getResourceLocation();
-        if (texLoc == null) return;
+        if (texLoc == null) {
+            renderButtonSpinner(mouseX, mouseY);
+            return;
+        }
 
         int prevTexture = GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D);
         Minecraft.getMinecraft()
             .getTextureManager()
             .bindTexture(texLoc);
 
+        var loadState = EmojiRenderer.getLoadState(texLoc);
+        if (loadState != EmojiRenderer.LoadState.READY) {
+            GL11.glBindTexture(GL11.GL_TEXTURE_2D, prevTexture);
+            if (loadState == EmojiRenderer.LoadState.LOADING) {
+                renderButtonSpinner(mouseX, mouseY);
+            } else {
+                renderFallbackButton(mouseX, mouseY);
+            }
+            return;
+        }
+
         boolean blendWasEnabled = GL11.glIsEnabled(GL11.GL_BLEND);
         GL11.glEnable(GL11.GL_BLEND);
         GL11.glBlendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA);
 
-        boolean hovered = mouseX >= buttonX && mouseX < buttonX + CELL && mouseY >= buttonY && mouseY < buttonY + CELL;
-        float brightness = hovered || open ? 0.9f : 0.6f;
+        float brightness = getButtonBrightness(mouseX, mouseY);
         GL11.glColor4f(brightness, brightness, brightness, 1.0f);
 
         float[] uv = buttonEmoji.getUV();

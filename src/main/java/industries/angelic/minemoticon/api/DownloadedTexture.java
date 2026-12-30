@@ -26,7 +26,7 @@ import industries.angelic.minemoticon.Minemoticon;
 import industries.angelic.minemoticon.render.EmojiTextureUtil;
 
 // Downloads an image from a URL, caches to disk, and uploads to GL on next bind.
-public class DownloadedTexture extends AbstractTexture {
+public class DownloadedTexture extends AbstractTexture implements EmojiTexture {
 
     static final ExecutorService DOWNLOAD_POOL = createDownloadPool();
 
@@ -39,6 +39,7 @@ public class DownloadedTexture extends AbstractTexture {
     private final AtomicReference<BufferedImage> pendingImage = new AtomicReference<>();
     private volatile boolean submitted;
     private volatile boolean uploaded;
+    private volatile boolean failed;
 
     private static ExecutorService createDownloadPool() {
         var threadCounter = new AtomicInteger(0);
@@ -61,8 +62,14 @@ public class DownloadedTexture extends AbstractTexture {
         this.imageUrl = imageUrl;
     }
 
+    @Override
     public boolean isUploaded() {
         return uploaded;
+    }
+
+    @Override
+    public boolean isFailed() {
+        return failed;
     }
 
     @Override
@@ -121,12 +128,15 @@ public class DownloadedTexture extends AbstractTexture {
                 if (downloaded != null) {
                     pendingImage.set(downloaded);
                 } else {
+                    failed = true;
                     Minemoticon.LOG.warn("Downloaded emoji from {} was not a readable image", imageUrl);
                 }
             } else {
+                failed = true;
                 Minemoticon.LOG.warn("Failed to download emoji from {}: HTTP {}", imageUrl, conn.getResponseCode());
             }
         } catch (Exception e) {
+            failed = true;
             Minemoticon.LOG.error("Failed to download emoji from {}", imageUrl, e);
         } finally {
             if (conn != null) conn.disconnect();

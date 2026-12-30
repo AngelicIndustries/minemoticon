@@ -65,7 +65,7 @@ public class EmojiFromFont extends Emoji implements RenderableEmoji {
     }
 
     // Inner texture class that renders the glyph on a background thread
-    private static class FontTexture extends AbstractTexture {
+    private static class FontTexture extends AbstractTexture implements EmojiTexture {
 
         private static final int RENDER_SIZE = 96; // render oversized, then let GL downsample smoothly
 
@@ -82,11 +82,13 @@ public class EmojiFromFont extends Emoji implements RenderableEmoji {
             this.codepoints = codepoints;
         }
 
-        boolean isUploaded() {
+        @Override
+        public boolean isUploaded() {
             return uploaded;
         }
 
-        boolean isFailed() {
+        @Override
+        public boolean isFailed() {
             return failed;
         }
 

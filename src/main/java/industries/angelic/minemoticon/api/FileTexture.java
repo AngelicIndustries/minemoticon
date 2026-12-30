@@ -14,19 +14,26 @@ import industries.angelic.minemoticon.image.EmojiImageLoader;
 import industries.angelic.minemoticon.render.EmojiTextureUtil;
 
 // Loads an emoji image from a local file and uploads to GL lazily.
-public class FileTexture extends AbstractTexture {
+public class FileTexture extends AbstractTexture implements EmojiTexture {
 
     private final File imageFile;
     private final AtomicReference<EmojiImageData> pendingImage = new AtomicReference<>();
     private volatile boolean uploaded;
+    private volatile boolean failed;
     private volatile EmojiImageData imageData;
 
     public FileTexture(File imageFile) {
         this.imageFile = imageFile;
     }
 
+    @Override
     public boolean isUploaded() {
         return uploaded;
+    }
+
+    @Override
+    public boolean isFailed() {
+        return failed;
     }
 
     @Override
@@ -34,7 +41,8 @@ public class FileTexture extends AbstractTexture {
         DownloadedTexture.submitToPool(() -> {
             try {
                 pendingImage.set(EmojiImageLoader.read(imageFile));
-            } catch (IOException e) {
+            } catch (Exception e) {
+                failed = true;
                 Minemoticon.LOG.error("Failed to read pack emoji from {}", imageFile.getName(), e);
             }
         });

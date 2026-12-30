@@ -20,6 +20,7 @@ import industries.angelic.minemoticon.api.EmojiFromRemote;
 import industries.angelic.minemoticon.network.EmoteClientHandler;
 import industries.angelic.minemoticon.network.ServerEmojiManagerClient;
 import industries.angelic.minemoticon.render.EmojiRenderer;
+import industries.angelic.minemoticon.render.LoadingSpinner;
 import industries.angelic.minemoticon.server.PersistentEmoteStore.OwnerEmojiEntry;
 
 public class ServerEmojiManagementScreen extends GuiScreen {
@@ -265,6 +266,7 @@ public class ServerEmojiManagementScreen extends GuiScreen {
         } else {
             Gui.drawRect(previewX, previewY, previewX + 10, previewY + 10, 0x50303030);
             drawOutline(previewX, previewY, 10, 10, 0x70505050);
+            LoadingSpinner.drawInEmojiBox(previewX, previewY, 1.0f);
         }
 
         int textX = x + 24;

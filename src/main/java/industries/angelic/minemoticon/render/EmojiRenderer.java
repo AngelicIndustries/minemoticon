@@ -8,6 +8,8 @@ import java.util.Map;
 
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.Tessellator;
+import net.minecraft.client.renderer.texture.ITextureObject;
+import net.minecraft.util.ResourceLocation;
 
 import org.lwjgl.opengl.GL11;
 
@@ -19,6 +21,7 @@ import industries.angelic.minemoticon.ClientEmojiHandler;
 import industries.angelic.minemoticon.EmojiConfig;
 import industries.angelic.minemoticon.api.Emoji;
 import industries.angelic.minemoticon.api.EmojiFromResource;
+import industries.angelic.minemoticon.api.EmojiTexture;
 import industries.angelic.minemoticon.api.RenderableEmoji;
 import industries.angelic.minemoticon.network.EmoteClientHandler;
 import industries.angelic.minemoticon.text.EmojiPua;
@@ -27,7 +30,8 @@ import industries.angelic.minemoticon.text.TextStyleCompat;
 public class EmojiRenderer {
 
     public static final float EMOJI_SIZE = 10.0f;
-    private static final RenderableEmoji UNRESOLVED_PUA_PLACEHOLDER = UnresolvedPuaPlaceholder.INSTANCE;
+    private static final RenderableEmoji UNRESOLVED_PUA_PLACEHOLDER = new PuaPlaceholder();
+    private static final RenderableEmoji PENDING_PUA_PLACEHOLDER = new PuaPlaceholder();
     private static final int MAX_PARSE_CACHE_ENTRIES = 512;
     private static final int MAX_CACHED_TEXT_LENGTH = 256;
     private static final int MAX_COLON_ALIAS_LENGTH = 64;
@@ -228,7 +232,9 @@ public class EmojiRenderer {
         if (puaEmoji instanceof RenderableEmoji renderableEmoji) {
             return new EmojiMatch(puaToken, renderableEmoji, length, true);
         }
-        return new EmojiMatch(puaToken, UNRESOLVED_PUA_PLACEHOLDER, length, true);
+        RenderableEmoji placeholder = EmoteClientHandler.isPuaPending(puaToken) ? PENDING_PUA_PLACEHOLDER
+            : UNRESOLVED_PUA_PLACEHOLDER;
+        return new EmojiMatch(puaToken, placeholder, length, true);
     }
 
     private static SplitPuaMatch matchSplitPuaToken(String text, int index) {
@@ -575,8 +581,23 @@ public class EmojiRenderer {
         }
     }
 
-    static boolean isUnresolvedPlaceholder(RenderableEmoji emoji) {
-        return emoji == UNRESOLVED_PUA_PLACEHOLDER;
+    public enum LoadState {
+        LOADING,
+        READY,
+        FAILED
+    }
+
+    // Asks the registered texture rather than the emoji: two emojis can share a location, and only the
+    // texture registered last gets bound and uploaded. Pending images upload on bind, so bind first.
+    public static LoadState getLoadState(ResourceLocation location) {
+        if (location == null) return LoadState.LOADING;
+        ITextureObject texture = Minecraft.getMinecraft()
+            .getTextureManager()
+            .getTexture(location);
+        if (!(texture instanceof EmojiTexture emojiTexture) || emojiTexture.isUploaded()) {
+            return LoadState.READY;
+        }
+        return emojiTexture.isFailed() ? LoadState.FAILED : LoadState.LOADING;
     }
 
     public static void renderQuad(RenderableEmoji emoji, float x, float y) {
@@ -584,12 +605,26 @@ public class EmojiRenderer {
             renderUnresolvedPlaceholder(x, y);
             return;
         }
+        if (emoji == PENDING_PUA_PLACEHOLDER) {
+            LoadingSpinner.drawInEmojiBox(x, y, 1.0f);
+            return;
+        }
 
         var texLoc = emoji.getResourceLocation();
-        if (texLoc == null) return;
-        Minecraft.getMinecraft()
-            .getTextureManager()
-            .bindTexture(texLoc);
+        if (texLoc != null) {
+            Minecraft.getMinecraft()
+                .getTextureManager()
+                .bindTexture(texLoc);
+        }
+        LoadState state = getLoadState(texLoc);
+        if (state == LoadState.LOADING) {
+            LoadingSpinner.drawInEmojiBox(x, y, 1.0f);
+            return;
+        }
+        if (state == LoadState.FAILED) {
+            renderUnresolvedPlaceholder(x, y);
+            return;
+        }
 
         boolean blendWasEnabled = GL11.glIsEnabled(GL11.GL_BLEND);
         if (!blendWasEnabled) {
@@ -664,18 +699,16 @@ public class EmojiRenderer {
         }
     }
 
-    private static final class UnresolvedPuaPlaceholder implements RenderableEmoji {
-
-        private static final UnresolvedPuaPlaceholder INSTANCE = new UnresolvedPuaPlaceholder();
+    private static final class PuaPlaceholder implements RenderableEmoji {
 
         @Override
-        public net.minecraft.util.ResourceLocation getResourceLocation() {
+        public ResourceLocation getResourceLocation() {
             return null;
         }
 
         @Override
         public boolean isLoaded() {
-            return true;
+            return false;
         }
     }
 }

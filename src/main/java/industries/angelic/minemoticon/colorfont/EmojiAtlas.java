@@ -9,6 +9,8 @@ import net.minecraft.client.renderer.texture.AbstractTexture;
 import net.minecraft.client.renderer.texture.TextureUtil;
 import net.minecraft.client.resources.IResourceManager;
 
+import industries.angelic.minemoticon.api.EmojiTexture;
+
 // Holds a single atlas texture with UV lookup for all glyphs.
 // Shared by all EmojiFromAtlas instances for a given font.
 public class EmojiAtlas {
@@ -34,6 +36,12 @@ public class EmojiAtlas {
         ready = true;
     }
 
+    // The texture still gets registered, so its emojis can be drawn as failed
+    public void setFailed() {
+        texture.failed = true;
+        ready = true;
+    }
+
     public AtlasTexture getTexture() {
         return texture;
     }
@@ -43,7 +51,7 @@ public class EmojiAtlas {
     }
 
     // GL texture that uploads the atlas image lazily
-    public static class AtlasTexture extends AbstractTexture {
+    public static class AtlasTexture extends AbstractTexture implements EmojiTexture {
 
         // AtlasBuilder calls us from its worker. Convert the PNG here, before the first render.
         private static final class Pixels {
@@ -61,13 +69,20 @@ public class EmojiAtlas {
 
         private final AtomicReference<Pixels> pendingImage = new AtomicReference<>();
         private volatile boolean uploaded;
+        private volatile boolean failed;
 
         void setPendingImage(BufferedImage img) {
             pendingImage.set(new Pixels(img));
         }
 
+        @Override
         public boolean isUploaded() {
             return uploaded;
+        }
+
+        @Override
+        public boolean isFailed() {
+            return failed;
         }
 
         @Override

@@ -108,6 +108,7 @@ public class AtlasBuilder {
 
             Minemoticon.debug("Atlas loaded in {}ms ({} glyphs)", System.currentTimeMillis() - start, uvs.size());
         } catch (Exception e) {
+            atlas.setFailed();
             Minemoticon.LOG.error("Failed to load cached atlas", e);
         }
     }
@@ -119,6 +120,7 @@ public class AtlasBuilder {
             long start = System.currentTimeMillis();
 
             if (glyphs.isEmpty()) {
+                atlas.setFailed();
                 Minemoticon.LOG.warn("No glyphs to build atlas from");
                 return;
             }
@@ -190,6 +192,7 @@ public class AtlasBuilder {
             long elapsed = System.currentTimeMillis() - start;
             Minemoticon.LOG.info("Atlas built in {}ms ({} glyphs, {}x{})", elapsed, glyphs.size(), atlasW, atlasH);
         } catch (Exception e) {
+            atlas.setFailed();
             Minemoticon.LOG.error("Failed to build emoji atlas", e);
         }
     }

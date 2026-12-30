@@ -34,9 +34,24 @@ public final class EmojiQuadBatch {
         }
     }
 
+    // Not uploaded yet, or without a texture. Drawn one by one, after the groups.
+    private static final class Single {
+
+        final RenderableEmoji emoji;
+        final float x;
+        final float y;
+
+        Single(RenderableEmoji emoji, float x, float y) {
+            this.emoji = emoji;
+            this.x = x;
+            this.y = y;
+        }
+    }
+
     // Groups are kept between draws so steady-state rendering doesn't allocate
     private final Map<ResourceLocation, Group> groups = new HashMap<>();
     private final List<Group> pending = new ArrayList<>();
+    private final List<Single> singles = new ArrayList<>();
 
     public void add(RenderableEmoji emoji, float x, float y) {
         add(emoji, x, y, false);
@@ -44,14 +59,11 @@ public final class EmojiQuadBatch {
 
     // flipped: upside down in place, for Angelica's dinnerbone (&v) text
     public void add(RenderableEmoji emoji, float x, float y, boolean flipped) {
-        if (EmojiRenderer.isUnresolvedPlaceholder(emoji)) {
-            // Untextured, so it can't join a texture group
-            EmojiRenderer.renderQuad(emoji, x, y);
+        ResourceLocation texture = emoji.getResourceLocation();
+        if (EmojiRenderer.getLoadState(texture) != EmojiRenderer.LoadState.READY) {
+            singles.add(new Single(emoji, x, y));
             return;
         }
-
-        ResourceLocation texture = emoji.getResourceLocation();
-        if (texture == null) return;
 
         Group group = groups.get(texture);
         if (group == null) {
@@ -79,11 +91,11 @@ public final class EmojiQuadBatch {
     }
 
     public boolean isEmpty() {
-        return pending.isEmpty();
+        return pending.isEmpty() && singles.isEmpty();
     }
 
     public void draw() {
-        if (pending.isEmpty()) return;
+        if (isEmpty()) return;
 
         boolean blendWasEnabled = GL11.glIsEnabled(GL11.GL_BLEND);
         if (!blendWasEnabled) {
@@ -112,6 +124,9 @@ public final class EmojiQuadBatch {
                 }
                 tessellator.draw();
             }
+            for (Single single : singles) {
+                EmojiRenderer.renderQuad(single.emoji, single.x, single.y);
+            }
         } finally {
             discard();
             if (!blendWasEnabled) {
@@ -125,6 +140,7 @@ public final class EmojiQuadBatch {
             group.count = 0;
         }
         pending.clear();
+        singles.clear();
         if (groups.size() > MAX_CACHED_TEXTURES) {
             groups.clear();
         }
