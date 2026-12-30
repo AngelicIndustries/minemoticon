@@ -14,6 +14,19 @@ public enum Mixins implements IMixins {
     WAILA_ICONS(new MixinBuilder("Keep WAILA's harvest icons in the Minecraft font").setPhase(Phase.LATE)
         .addRequiredMod(TargetMod.WAILA)
         .addClientMixins("waila.MixinDisplayUtil")),
+    PLAIN_TEXT(new MixinBuilder("Readable emojis for players without the mod").setPhase(Phase.EARLY)
+        .addCommonMixins(
+            "forge.MixinFMLHandshakeServerState",
+            "minecraft.MixinNetHandlerPlayServer",
+            "minecraft.MixinPacketBuffer",
+            "minecraft.MixinItemStack",
+            "minecraft.MixinS02PacketChat",
+            "minecraft.MixinS04PacketEntityEquipment",
+            "minecraft.MixinS1CPacketEntityMetadata",
+            "minecraft.MixinS2DPacketOpenWindow",
+            "minecraft.MixinS2FPacketSetSlot",
+            "minecraft.MixinS30PacketWindowItems",
+            "minecraft.MixinS33PacketUpdateSign")),
     TEXT_INPUT(new MixinBuilder("Emoji input in chat, signs, books and the anvil").setPhase(Phase.EARLY)
         .addCommonMixins("minecraft.MixinContainerRepair")
         .addClientMixins(

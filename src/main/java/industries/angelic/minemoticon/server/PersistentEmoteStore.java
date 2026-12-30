@@ -238,6 +238,11 @@ public final class PersistentEmoteStore {
         return data == null ? null : data.allocatePua(inUse);
     }
 
+    public static synchronized boolean wasAllocated(String pua) {
+        StoreData data = getData();
+        return data != null && EmojiPua.toTokenIndex(pua) < data.nextPuaIndex;
+    }
+
     // Next slot for a one-off, or -1 without a world. Goes round once they're used up.
     public static synchronized int allocateOneOffSlot() {
         StoreData data = getData();

@@ -481,6 +481,28 @@ public class EmoteServerHandler {
         }
     }
 
+    // "" for an emoji that's gone, null when it was never one of ours, like another mod's icon characters
+    public static String getNameForPua(String pua) {
+        PersistentEmoteStore.BroadcastAlias alias = PersistentEmoteStore.getAliasForPua(pua);
+        if (alias != null) {
+            return alias.name;
+        }
+        synchronized (oneOffsByPua) {
+            CachedEmote cached = oneOffsByPua.get(pua);
+            if (cached != null) {
+                return cached.name;
+            }
+        }
+        // Sent before its image finished uploading
+        for (PlayerSession session : sessions.values()) {
+            PendingUpload upload = session.uploads.get(pua);
+            if (upload != null) {
+                return upload.name;
+            }
+        }
+        return EmojiPua.isReservedOneOffToken(pua) || PersistentEmoteStore.wasAllocated(pua) ? "" : null;
+    }
+
     // :name: and :pack/name: of the player's stored emojis become their references
     public static String canonicalizePlayerText(EntityPlayerMP player, String text) {
         return PersistentEmoteStore.canonicalizeText(EmoteOwner.of(player), text);

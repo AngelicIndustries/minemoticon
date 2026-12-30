@@ -25,6 +25,10 @@ public class ServerConfig {
     @Config.RangeInt(min = 0, max = 100000)
     public static int maxStoredClientEmojiCountPerUser;
 
+    @Config.Comment("Show custom emojis to players without the mod as :name: in chat and a square elsewhere, instead of two unknown characters")
+    @Config.DefaultBoolean(true)
+    public static boolean replaceEmojisWithoutMod;
+
     // The host of a singleplayer or LAN world has no limits
     public static int getEffectiveMaxClientEmoteSize(boolean host) {
         return host ? Integer.MAX_VALUE : maxClientEmoteSize;
