@@ -26,7 +26,9 @@ public enum Mixins implements IMixins {
             "minecraft.MixinS2DPacketOpenWindow",
             "minecraft.MixinS2FPacketSetSlot",
             "minecraft.MixinS30PacketWindowItems",
-            "minecraft.MixinS33PacketUpdateSign")),
+            "minecraft.MixinS33PacketUpdateSign",
+            "minecraft.MixinS3BPacketScoreboardObjective",
+            "minecraft.MixinS3EPacketTeams")),
     TEXT_INPUT(new MixinBuilder("Emoji input in chat, signs, books and the anvil").setPhase(Phase.EARLY)
         .addCommonMixins("minecraft.MixinContainerRepair")
         .addClientMixins(

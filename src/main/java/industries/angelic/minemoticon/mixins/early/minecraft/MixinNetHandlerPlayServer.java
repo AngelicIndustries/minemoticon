@@ -24,4 +24,10 @@ public abstract class MixinNetHandlerPlayServer {
         return packet instanceof PlainText.Source && PlainText.isNeededFor(netManager) ? PlainText.convert(packet)
             : packet;
     }
+
+    // Goes straight to the connection
+    @ModifyVariable(method = "kickPlayerFromServer", at = @At("HEAD"), argsOnly = true)
+    private String minemoticon$writeOutKickReason(String reason) {
+        return PlainText.isNeededFor(netManager) ? PlainText.of(reason) : reason;
+    }
 }
