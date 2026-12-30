@@ -182,7 +182,7 @@ public abstract class MixinGuiTextField {
     @ModifyVariable(method = "writeText", at = @At("HEAD"), argsOnly = true)
     private String minemoticon$fitWholeEmojis(String inserted) {
         String allowed = ChatAllowedCharacters.filerAllowedCharacters(inserted);
-        int room = maxStringLength - text.length() + selectionEnd - Math.min(cursorPosition, selectionEnd);
+        int room = maxStringLength - text.length() + Math.abs(cursorPosition - selectionEnd);
         return room < allowed.length() ? allowed.substring(0, EmojiPua.safeCut(allowed, room)) : inserted;
     }
 
